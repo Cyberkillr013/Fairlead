@@ -61,6 +61,9 @@ final class SSHSession: Identifiable {
     /// The password that worked, only while the tab is open, so that a dropped session can come back.
     private var workingPassword: String?
     private var typedPassword: String?
+    /// The key trusted for this session only. Any other key is a changed one until the user
+    /// starts over, whatever a server on the way asks in between.
+    private var keyForNow: HostKey?
     /// The server got a password in this try and hasn't let us in yet.
     private var sentPassword = false
     /// The plan that brought the session back last, in case it drops again at once.
@@ -87,6 +90,7 @@ final class SSHSession: Identifiable {
         stop()
         lastPicture = nil
         lastPlan = nil
+        keyForNow = nil
         begin()
     }
 
@@ -97,7 +101,7 @@ final class SSHSession: Identifiable {
         passwordToSave = nil
         wasConnected = false
         sentPassword = false
-        if plan == nil { trustedOnce = false }
+        trustedOnce = keyForNow != nil
         if let tunnel { tunnel.open(again: plan != nil) } else { signIn() }
     }
 
@@ -139,12 +143,11 @@ final class SSHSession: Identifiable {
     private func signIn() {
         server = Server(id: id, name: name, target: target)
         phase = .connecting
-        if plan == nil { trustedOnce = tunnel?.trustedOnce ?? false }
+        trustedOnce = keyForNow != nil || tunnel?.trustedOnce == true
         if let trusted = keys.lookup(host: target.host, port: target.port) {
             launch(pinnedTo: trusted)
-        } else if plan != nil, let key {
-            // "Connect once" covers this session, so also its return, with the same key.
-            launch(pinnedTo: key)
+        } else if let keyForNow {
+            launch(pinnedTo: keyForNow)
         } else {
             let current = attempt
             Task {
@@ -169,7 +172,7 @@ final class SSHSession: Identifiable {
         }
         do {
             if remember { try keys.trust(host: target.host, port: target.port, key: presented) }
-            if !remember { trustedOnce = true }
+            if !remember { trustedOnce = true; keyForNow = presented }
             launch(pinnedTo: presented)
         } catch { fail(error) }
     }
