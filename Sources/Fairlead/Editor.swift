@@ -103,6 +103,7 @@ struct Editor: View {
     /// turn on for other connections in the same folder.
     @ViewBuilder private var review: some View {
         let pending = isNew ? [] : model.library.pendingReview(for: original.id)
+        let usable = Set(settingGroups(kind: item.kind).flatMap(\.fields))
         if !pending.isEmpty {
             Section {
                 ForEach(pending, id: \.self) { setting in
@@ -112,6 +113,9 @@ struct Editor: View {
                             if setting.sourceId != original.id { Text(verbatim: "from \(setting.sourceName)").foregroundStyle(.secondary) }
                         }
                         Text(verbatim: setting.value).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        if !usable.contains(setting.field) {
+                            Text("Has no effect on this kind of connection, but would if you changed its protocol.").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if pending.contains(where: \.sourceIsFolder) {

@@ -255,7 +255,7 @@ enum DebugSnapshot {
         if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-picture.png")) }
         await shot("rdp-connected")
         await dragWindow(session)
-        if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-resized.png")) }
+        if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-resized-picture.png")) }
         await shot("rdp-resized")
         session.screen.view.testInput()
         try? await Task.sleep(for: .seconds(1))
