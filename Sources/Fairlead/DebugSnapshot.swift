@@ -30,6 +30,7 @@ enum DebugSnapshot {
 
     static func runIfRequested(_ model: AppModel) async {
         guard let folder else { return }
+        stayInvisible()
         func shot(_ name: String) async {
             try? await Task.sleep(for: .milliseconds(700))
             capture(to: folder.appendingPathComponent("\(name).png"))
@@ -322,6 +323,17 @@ enum DebugSnapshot {
         print(sizes.count >= 6 ? "ok: the desktop follows during the drag" : "FAILED: the desktop didn't follow")
         print(black == 0 ? "ok: never shows an unfinished picture" : "FAILED: \(black) unfinished pictures")
         print(view.shown.fits && late < .seconds(1.5) ? "ok: fits exactly afterwards" : "FAILED: doesn't fit")
+    }
+
+    /// Tests must not get in the way of whoever is using this Mac: no Dock icon, and every
+    /// window is fully transparent and lets clicks through. The images still show them.
+    private static func stayInvisible() {
+        NSApp.setActivationPolicy(.accessory)
+        func hide() { for window in NSApp.windows { window.alphaValue = 0; window.ignoresMouseEvents = true } }
+        hide()
+        for name in [NSWindow.didUpdateNotification, NSWindow.willBeginSheetNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { hide() } }
+        }
     }
 
     private static func capture(to url: URL) {
