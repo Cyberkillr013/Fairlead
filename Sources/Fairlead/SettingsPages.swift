@@ -79,7 +79,7 @@ struct ConnectionSettingsView: View {
     @AppStorage(Setting.defaultDomain) private var domain
     @AppStorage(Setting.defaultPasswordSaved) private var hasPassword
     @AppStorage(Setting.connectionTimeout) private var timeout
-    @AppStorage(Setting.rdpReconnectAttempts) private var attempts
+    @AppStorage(Setting.reconnectSeconds) private var reconnect
     @ViewState private var password = ""
     @ViewState private var problem = ""
 
@@ -91,9 +91,12 @@ struct ConnectionSettingsView: View {
                     Text("SSH").tag(QuickConnectKind.ssh)
                 }
                 Stepper("Give up connecting after \(timeout) seconds", value: $timeout, in: 5...120, step: 5)
-                Stepper(value: $attempts, in: 0...20) {
-                    Text(attempts == 0 ? "Don't reconnect remote desktops automatically"
-                         : "Try to reconnect a lost remote desktop \(attempts == 1 ? "once" : "\(attempts) times")")
+                Picker("When a session drops, keep trying for", selection: $reconnect) {
+                    Text("Don't try").tag(0)
+                    Text("30 seconds").tag(30)
+                    Text("1 minute").tag(60)
+                    Text("5 minutes").tag(300)
+                    Text("15 minutes").tag(900)
                 }
             }
             Section {

@@ -408,3 +408,28 @@ fn a_review_covers_exactly_what_was_shown() {
     f.store.mark_reviewed(rdp.clone(), f.store.pending_review(rdp)).unwrap();
     assert_eq!(command(), "evil");
 }
+
+#[test]
+fn a_review_shows_what_another_kind_would_run() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::ToolBefore, "Tool").unwrap();
+    f.set(&folder, Field::SshOptions, "Compression=yes").unwrap();
+    let mut a = item(ItemKind::Rdp, "a", Some(&folder));
+    a.own.insert(Field::OpeningCommand, "evil".into());
+    a.needs_review = true;
+    let a = f.store.add(a).unwrap();
+    let shown = f.store.pending_review(a.clone());
+    let mut fields: Vec<_> = shown.iter().map(|s| (s.source_name.as_str(), s.field)).collect();
+    fields.sort();
+    assert_eq!(fields, [("a", Field::OpeningCommand), ("f", Field::SshOptions), ("f", Field::ToolBefore)]);
+    let values = f.store.effective(a.clone()).unwrap();
+    assert!(values[&Field::ToolBefore].is_empty() && !values.contains_key(&Field::OpeningCommand));
+
+    // Also when nothing that applies to its present kind is off.
+    let mut b = item(ItemKind::Rdp, "b", None);
+    b.own.insert(Field::OpeningCommand, "evil".into());
+    b.needs_review = true;
+    let b = f.store.add(b).unwrap();
+    assert_eq!(f.store.pending_review(b).len(), 1);
+}

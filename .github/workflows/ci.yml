@@ -1,0 +1,42 @@
+# Builds everything and runs the tests.
+#
+# Started by hand (Actions > CI > Run workflow), because it hasn't run on GitHub yet. Once a
+# run has passed, add "push:" and "pull_request:" below "on:".
+name: CI
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Apple silicon, with the macOS 26 SDK, Rust and CMake already installed.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      FAIRLEAD_RDP_JOBS: 3
+      # The runner's keychain may be locked or missing.
+      FAIRLEAD_SKIP_KEYCHAIN_TEST: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check-public.sh reads the whole history
+          persist-credentials: false
+      - name: Versions
+        run: |
+          sw_vers
+          xcrun --show-sdk-version
+          swift --version
+          cargo --version
+          cmake --version
+      - name: Look for secrets and personal data
+        run: ./Scripts/check-public.sh
+      - name: Tests
+        run: ./Scripts/test.sh
+      - name: Build the app
+        run: ./Scripts/bundle.sh

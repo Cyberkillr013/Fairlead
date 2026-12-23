@@ -17,6 +17,7 @@ struct ImportView: View {
     @ViewState private var problem = ""
     @ViewState private var refused = 0
     @ViewState private var working = false
+    @ViewState private var cancelled = false
     @ViewState private var choosing = false
     @ViewState private var targeted = false
 
@@ -44,7 +45,7 @@ struct ImportView: View {
                 Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if step != .done {
-                    Button("Cancel", role: .cancel) { file?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel", role: .cancel) { cancelled = true; file?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 }
                 switch step {
                 case .choose: EmptyView()
@@ -155,6 +156,7 @@ struct ImportView: View {
         work {
             try ImportFile.open(path: url.path)
         } then: { opened in
+            guard !cancelled else { return }
             file = opened // so that Cancel can stop the decryption
             work { opened.needsPassword() ? nil : try opened.unlock(password: "") } then: { plan in
                 if let plan { show(plan) } else { step = .password }

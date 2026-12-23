@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs every test. The Keychain test uses a throwaway entry and a fake password.
+# Runs every test. The Keychain test uses a throwaway entry and a fake password;
+# FAIRLEAD_SKIP_KEYCHAIN_TEST=1 leaves it out, for build machines without a keychain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -12,7 +13,7 @@ core=$!
 (cd Tests/FakeSSHServer && cargo build --quiet --locked)
 ./Scripts/test-rdp.sh &
 rdp=$!
-swift test
+if [ "${FAIRLEAD_SKIP_KEYCHAIN_TEST:-0}" = 1 ]; then swift test --skip KeychainTests; else swift test; fi
 wait "$rdp"
 wait "$core"
 echo "All tests passed"

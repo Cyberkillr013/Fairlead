@@ -1,0 +1,50 @@
+name: Something doesn't work
+description: Report a bug
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Don't post passwords, real server names or addresses, usernames, private keys or your `confCons.xml`. Check screenshots and logs for them too.
+        For a security problem, use **Security > Report a vulnerability** instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we repeat it?
+      placeholder: |
+        1. Open …
+        2. Click …
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Where
+      options: [RDP, SSH, Import from mRemoteNG, Backups, Something else]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Fairlead and macOS version
+      placeholder: Fairlead 0.1.0, macOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Kind of server, if it matters
+      placeholder: Windows Server 2022, or OpenSSH on Debian 13
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: I removed passwords, server names, usernames and other private details.
+          required: true

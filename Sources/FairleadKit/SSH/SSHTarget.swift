@@ -56,7 +56,7 @@ public enum SSHCommand {
 
     private static func signIn(_ target: SSHTarget, key: HostKey, knownHosts: String, ours: [String], extra: [String]) -> [String] {
         // Plain timing defaults, which the user may set differently.
-        let timing = ["ServerAliveInterval=30", "ServerAliveCountMax=3", "ConnectTimeout=15"].filter { ours in
+        let timing = ["ServerAliveInterval=10", "ServerAliveCountMax=3", "ConnectTimeout=15"].filter { ours in
             !extra.contains { $0.prefix { $0 != "=" } == ours.prefix { $0 != "=" } }
         }
         return options(common(knownHosts: knownHosts) + [

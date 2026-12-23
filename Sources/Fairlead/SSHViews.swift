@@ -19,6 +19,12 @@ struct SSHSessionView: View {
     @ViewBuilder private var overlay: some View {
         if let question = session.question {
             PasswordPrompt(session: session, question: question).id(question.id)
+        } else if let plan = session.plan {
+            LostConnection(picture: session.lastPicture, title: "Disconnected", reason: plan.reason, plan: plan,
+                           onReconnect: { session.tryAgain() }, onStop: { session.giveUp() })
+        } else if case .ended(let title, let detail) = session.phase, let picture = session.lastPicture {
+            LostConnection(picture: picture, title: title, reason: detail,
+                           onReconnect: { model.reconnect(session.id) }, onStop: { model.closeSession(session.id) })
         } else if session.phase == .connecting {
             ProgressView("Connecting to \(session.server.target.host)…").controlSize(.large).tint(.white).foregroundStyle(.white)
         }
@@ -44,6 +50,7 @@ struct SSHSessionView: View {
     private var status: (symbol: String, text: String, color: Color) {
         let calm = Color(white: 0.75), good = Color(red: 0.56, green: 0.86, blue: 0.69), warn = Color(red: 1, green: 0.82, blue: 0.54)
         return switch session.phase {
+        case .connecting where session.plan != nil: ("arrow.clockwise", "Disconnected, trying again", warn)
         case .connecting: ("ellipsis.circle", "Connecting", calm)
         case .connected where session.trustedOnce: ("lock.open", "Connected, host key trusted for this session only", warn)
         case .connected: ("lock.fill", "Connected, host key trusted", good)

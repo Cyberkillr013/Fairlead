@@ -76,11 +76,16 @@ public final class RDPPicture: @unchecked Sendable {
     private var width = 0, height = 0
     /// What changed since the screen last looked, or `nil`.
     private var dirty: (x: Int, y: Int, right: Int, bottom: Int)?
+    /// After a new size the server paints piece by piece. Until all of it is there, or this
+    /// time has passed, the screen keeps the old picture instead of showing black parts.
+    private var holdUntil: ContinuousClock.Instant?
+    private static let longestHold = Duration.milliseconds(500)
 
+    public init() {}
     deinit { free(pixels) }
 
     /// Returns whether the screen has to be told; not if it hasn't looked since the last time.
-    fileprivate func update(_ f: fairlead_rdp_frame) -> Bool {
+    func update(_ f: fairlead_rdp_frame) -> Bool {
         lock.withLock {
             let w = Int(f.width), h = Int(f.height)
             var area = (x: Int(f.dirty_x), y: Int(f.dirty_y), right: Int(f.dirty_x + f.dirty_width), bottom: Int(f.dirty_y + f.dirty_height))
@@ -90,23 +95,34 @@ public final class RDPPicture: @unchecked Sendable {
                 (width, height) = pixels == nil ? (0, 0) : (w, h)
                 area = (0, 0, w, h)
                 dirty = nil
+                holdUntil = .now + Self.longestHold
             }
+            let released = f.complete && holdUntil != nil
+            if f.complete { holdUntil = nil }
             guard let pixels, let source = f.pixels, area.right <= w, area.bottom <= h, area.x < area.right else { return false }
             for y in area.y..<area.bottom {
                 memcpy(pixels + (y * w + area.x) * 4, source + y * Int(f.stride) + area.x * 4, (area.right - area.x) * 4)
             }
             let wasClean = dirty == nil
             dirty = dirty.map { (min($0.x, area.x), min($0.y, area.y), max($0.right, area.right), max($0.bottom, area.bottom)) } ?? area
-            return wasClean
+            return wasClean || released
         }
     }
 
-    /// Gives the changed area to `body` and marks it as seen.
-    public func takeChanges(_ body: (_ size: (width: Int, height: Int), _ area: (x: Int, y: Int, width: Int, height: Int), _ start: UnsafeRawPointer, _ stride: Int) -> Void) {
+    /// Gives the changed area to `body` and marks it as seen. Returns how long to wait
+    /// before looking again if a new picture isn't complete yet.
+    @discardableResult
+    public func takeChanges(_ body: (_ size: (width: Int, height: Int), _ area: (x: Int, y: Int, width: Int, height: Int), _ start: UnsafeRawPointer, _ stride: Int) -> Void) -> Duration? {
         lock.withLock {
-            guard let area = dirty, let pixels else { return }
+            guard let area = dirty, let pixels else { return nil }
+            if let holdUntil {
+                let left = ContinuousClock.now.duration(to: holdUntil)
+                if left > .zero { return left }
+                self.holdUntil = nil
+            }
             dirty = nil
             body((width, height), (area.x, area.y, area.right - area.x, area.bottom - area.y), pixels + (area.y * width + area.x) * 4, width * 4)
+            return nil
         }
     }
 
@@ -116,6 +132,8 @@ public final class RDPPicture: @unchecked Sendable {
 
 /// One attempt to connect to a remote desktop, through the C wrapper.
 public final class RDPConnection: @unchecked Sendable {
+    /// The largest desktop, per side, in pixels.
+    public static let maxSide = Int(FAIRLEAD_RDP_MAX_SIDE)
     public let picture = RDPPicture()
     private let events: RDPEvents
     private var rdp: OpaquePointer?
@@ -265,6 +283,8 @@ public final class RDPConnection: @unchecked Sendable {
     }
     public func focus(capsLock: Bool) { fairlead_rdp_focus(rdp, capsLock, true) }
     public func requestSize(width: UInt32, height: UInt32, scalePercent: UInt32) { fairlead_rdp_request_size(rdp, width, height, scalePercent) }
+    /// Whether the server can change the size of its desktop. If not, scale the picture.
+    public var canResize: Bool { fairlead_rdp_can_resize(rdp) }
     /// Offers the Mac's text to the server. Nothing else of the clipboard ever goes there.
     public func setClipboard(_ text: String) {
         let units = Array(text.utf16)
@@ -280,7 +300,7 @@ extension RDPProblem: Error {
         case FAIRLEAD_RDP_ERROR_CERTIFICATE_REFUSED: .certificateRefused
         case FAIRLEAD_RDP_ERROR_LOGIN: .signIn
         case FAIRLEAD_RDP_ERROR_CONNECTION_LOST: .lost
-        case FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER, FAIRLEAD_RDP_OK: .endedByServer
+        case FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER, FAIRLEAD_RDP_ERROR_PICTURE_REFUSED, FAIRLEAD_RDP_OK: .endedByServer
         default: .other
         }
         self.message = message.isEmpty ? String(cString: fairlead_rdp_error_text(error)) : message
