@@ -44,7 +44,7 @@ struct ConnectionTree: NSViewRepresentable {
 
     func updateNSView(_ view: NSScrollView, context: Context) {
         context.coordinator.update(.init(items: model.library.items, visible: model.visibleIDs,
-                                         open: Set(model.layout.openTabs), filtering: model.isFiltering),
+                                         open: model.connectedIDs, filtering: model.isFiltering),
                                    selection: model.selection)
     }
 
@@ -294,7 +294,7 @@ struct ConnectionTree: NSViewRepresentable {
             badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
             if item.hasSecurityException { badge("exclamationmark.triangle.fill", "Security exception", .systemOrange) }
             if item.favorite { badge("star.fill", "Favorite", .secondaryLabelColor) }
-            if connected { badge("circle.fill", "Session open", .systemGreen, size: 8) }
+            if connected { badge("circle.fill", "Connected", .systemGreen, size: 8) }
         }
 
         private func badge(_ symbol: String, _ label: String, _ color: NSColor, size: CGFloat = 11) {

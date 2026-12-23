@@ -30,7 +30,7 @@ struct SSHSessionView: View {
             Text(status.text).lineLimit(1).truncationMode(.tail)
             Spacer()
             if case .ended = session.phase {
-                Button("Reconnect") { session.start() }
+                Button("Reconnect") { model.reconnect(session.id) }
                 Button("Close") { model.closeSession(session.id) }
             } else if let key = session.key, session.phase == .connected {
                 Text(key.algorithm.replacing("ssh-", with: "").uppercased()).foregroundStyle(Color(white: 0.7)).help(key.fingerprint)
@@ -126,8 +126,8 @@ struct HostKeyDialog: View {
 
     private func unknown(_ key: HostKey) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            heading("questionmark", Color.caution, "Fairlead doesn't know this server's host key",
-                    "\(session.server.name): \(session.server.target.host), port \(String(session.server.target.port)). \(route)This is the first time you connect to it.")
+            TrustHeading(symbol: "questionmark", color: .caution, title: "Fairlead doesn't know this server's host key",
+                         text: "\(session.server.name): \(session.server.target.host), port \(String(session.server.target.port)). \(route)This is the first time you connect to it.")
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("\(key.algorithm) fingerprint").fontWeight(.semibold)
@@ -157,8 +157,8 @@ struct HostKeyDialog: View {
 
     private func changed(_ trusted: HostKey, _ presented: HostKey) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            heading("xmark", .red, "Blocked: the host key of \(session.server.name) has changed",
-                    "\(route)\(session.server.target.host) shows a different host key from the one you trusted. Someone may be intercepting the connection. Fairlead did not connect and did not send your password.")
+            TrustHeading(symbol: "xmark", color: .red, title: "Blocked: the host key of \(session.server.name) has changed",
+                         text: "\(route)\(session.server.target.host) shows a different host key from the one you trusted. Someone may be intercepting the connection. Fairlead did not connect and did not send your password.")
             // Above each other, so the fingerprints line up for comparing.
             VStack(spacing: 8) {
                 box(trusted.sinceMs.map { "Trusted since \(Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .long, time: .omitted))" } ?? "Trusted for this session", trusted)
@@ -190,8 +190,13 @@ struct HostKeyDialog: View {
         // One line only: wrapping would add a hyphen that isn't part of the fingerprint.
         Text(key.fingerprint).font(.body.monospaced()).lineLimit(1).minimumScaleFactor(0.6).textSelection(.enabled)
     }
+}
 
-    private func heading(_ symbol: String, _ color: Color, _ title: String, _ text: String) -> some View {
+/// The picture, title and explanation at the top of a trust question.
+struct TrustHeading: View {
+    let symbol: String, color: Color, title: String, text: String
+
+    var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol).font(.system(size: 20, weight: .bold)).foregroundStyle(color)
                 .frame(width: 44, height: 44).background(color.opacity(0.16), in: .rect(cornerRadius: 12)).accessibilityHidden(true)
@@ -214,7 +219,7 @@ struct ForgetKeyDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Forget the host key of \(item.name)?").font(.title3.bold())
+            Text("Forget the \(item.kind == .rdp ? "certificate" : "host key") of \(item.name)?").font(.title3.bold())
             Text("Fairlead will treat this server as unknown and ask you to check its fingerprint next time. Do this only if you know why it changed.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Type \(item.name) to confirm", text: $typed).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -223,7 +228,7 @@ struct ForgetKeyDialog: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Forget", role: .destructive) {
-                    do { try model.forgetKey(of: item); dismiss() } catch { problem = userMessage(error) }
+                    do { try model.forgetIdentity(of: item); dismiss() } catch { problem = userMessage(error) }
                 }
                 .disabled(typed != item.name)
             }

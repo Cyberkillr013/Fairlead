@@ -23,12 +23,12 @@ struct PropertiesPanel: View {
                     }
                     .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 6)
                 }
-                if let key = model.trustedKey(of: item) {
+                if let identity = model.trustedIdentity(of: item) {
                     Divider()
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Trusted host key").foregroundStyle(.secondary)
-                            Text(key.fingerprint).monospaced().lineLimit(1).truncationMode(.middle).help(key.fingerprint)
+                            Text(identity.title).foregroundStyle(.secondary)
+                            Text(identity.fingerprint).monospaced().lineLimit(1).truncationMode(.middle).help(identity.fingerprint)
                         }
                         Spacer(minLength: 0)
                         Button("Forget…") { model.forgetting = item }.controlSize(.small)

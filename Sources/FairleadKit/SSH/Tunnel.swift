@@ -44,12 +44,21 @@ extension Library {
             route.insert(SSHHop(
                 id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""),
                 options: try sshOptionArguments(text: settings[.sshOptions] ?? ""),
-                savedPassword: { try self.savedPassword(for: id) },
-                savePassword: { password in if let item = self[id] { try self.save(item, password: .set(password)) } }
+                savedPassword: { self.isUnchanged(item) ? try self.savedPassword(for: id) : nil },
+                savePassword: { password in
+                    if let now = self[id], self.isUnchanged(item) { try self.save(now, password: .set(password)) }
+                }
             ), at: 0)
             (next, from) = (settings[.tunnel] ?? "", item.name)
         }
         return route
+    }
+
+    /// An open tunnel keeps its servers when an item is edited. The item's password
+    /// then belongs to another server, and the tunnel's password not to the item.
+    private func isUnchanged(_ item: Item) -> Bool {
+        guard let now = self[item.id] else { return false }
+        return now.host == item.host && now.port == item.port && now.kind == item.kind
     }
 }
 
@@ -166,6 +175,10 @@ public final class SSHTunnel {
     /// The user compared the fingerprint and said yes.
     public func trust(_ presented: HostKey, remember: Bool) {
         guard case .unknownKey(presented) = state else { return }
+        // Another tab may have settled this meanwhile. "Once" is no way around a changed key.
+        if case .changed(let trusted) = judgeHostKey(presented: presented, trusted: keys.lookup(host: hop.target.host, port: hop.target.port)) {
+            return finish(.changedKey(trusted: trusted, presented: presented))
+        }
         do {
             if remember { try keys.trust(host: hop.target.host, port: hop.target.port, key: presented) } else { trustedOnce = true }
         } catch { return fail(userMessage(error)) }

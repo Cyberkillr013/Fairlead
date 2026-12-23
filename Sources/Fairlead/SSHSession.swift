@@ -128,6 +128,11 @@ final class SSHSession: Identifiable {
     func trust(_ presented: HostKey, remember: Bool) {
         guard case .unknownKey(presented) = phase else { return }
         if server.onTheWayTo != nil { tunnel?.trust(presented, remember: remember); return }
+        // Another tab may have settled this meanwhile. "Once" is no way around a changed key.
+        if case .changed(let trusted) = judgeHostKey(presented: presented, trusted: keys.lookup(host: target.host, port: target.port)) {
+            phase = .changedKey(trusted: trusted, presented: presented)
+            return
+        }
         do {
             if remember { try keys.trust(host: target.host, port: target.port, key: presented) }
             if !remember { trustedOnce = true }

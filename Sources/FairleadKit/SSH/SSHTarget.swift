@@ -42,7 +42,7 @@ public enum SSHCommand {
             "LocalForward=\(listen) \(host.contains(":") ? "[\(host)]" : host):\(port)",
             // Without this, ssh would go on although another program has the port.
             "ExitOnForwardFailure=yes",
-            "StreamLocalBindMask=0177", "StreamLocalBindUnlink=no", "GatewayPorts=no", "ClearAllForwardings=no",
+            "StreamLocalBindMask=0177", "StreamLocalBindUnlink=no", "ClearAllForwardings=no",
             "SessionType=none", "RemoteCommand=none", "RequestTTY=no", "ForkAfterAuthentication=no",
         ], extra: extra)
     }
@@ -88,23 +88,26 @@ public enum SSHCommand {
             // A shared connection would skip the host key check.
             "ControlMaster=no", "ControlPath=none",
             "ForwardAgent=no", "ForwardX11=no",
-        ] + (knowsProxyException ? ["\(proxyException)=no"] : [])
+            // Forwards listen on this Mac only, whatever ~/.ssh/config says.
+            "GatewayPorts=no",
+            "NoHostAuthenticationForLocalhost=no",
+        ] + proxyCheck
     }
 
-    /// With this on in the user's ssh settings, the host key wouldn't count behind a
-    /// proxy or tunnel. Not every version of ssh has it, and one that doesn't know an
-    /// option refuses to start.
-    private static let proxyException = "NoHostAuthenticationForProxyCommand"
-    private static let knowsProxyException: Bool = {
-        let ssh = Process()
-        ssh.executableURL = URL(filePath: program)
-        ssh.arguments = ["-G", "-F", "/dev/null", "-o", "\(proxyException)=no", "--", "localhost"]
-        ssh.standardInput = FileHandle.nullDevice
-        ssh.standardOutput = FileHandle.nullDevice
-        ssh.standardError = FileHandle.nullDevice
-        do { try ssh.run() } catch { return false }
-        ssh.waitUntilExit()
-        return ssh.terminationStatus == 0
+    /// Newer versions of ssh have an option that skips the host key check for servers
+    /// behind a proxy, even with StrictHostKeyChecking. It must be switched off, but an
+    /// ssh that doesn't know it wouldn't start. Only a clear "unknown" leaves it out.
+    private static let proxyCheck: [String] = {
+        let option = "NoHostAuthenticationForProxyCommand=no"
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(filePath: program)
+        process.arguments = ["-F", "/dev/null", "-G", "-o", option, "example.invalid"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        guard (try? process.run()) != nil else { return [option] }
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return process.terminationStatus != 0 && text.lowercased().contains("bad configuration option") ? [] : [option]
     }()
 
     private static func options(_ list: [String]) -> [String] { list.flatMap { ["-o", $0] } }

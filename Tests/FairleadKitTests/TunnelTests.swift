@@ -283,6 +283,38 @@ private final class Vault: PasswordVault {
         #expect(judgeHostKey(presented: presented, trusted: trusted) == .changed(trusted: trusted))
     }
 
+    /// The setting that skips the check behind a proxy, for the ssh of a hop as the app starts it.
+    @Test func laxSettingsDoNotHelpAHopWithAChangedKey() async throws {
+        let lab = try Lab(), a = try await lab.server("Fake-A"), b = try await lab.server("Fake-B"), end = try await lab.server("Fake-End")
+        try lab.open(lab.save([("a", a), ("b", b)]))
+        #expect(await lab.saw("a open"))
+        let lax = try lab.folder.write("Host *\n  NoHostAuthenticationForProxyCommand yes\n  NoHostAuthenticationForLocalhost yes\n  StrictHostKeyChecking no\n", to: "lax")
+        let other = try await lab.key().key, known = try lab.folder.write(knownHostsFor(key: other), to: "known")
+        for (server, tunneled) in [(a, false), (b, true)] {
+            let before = server.log.count
+            let hop = SSHCommand.hop(SSHTarget(host: "127.0.0.1", port: server.port, user: "victim"), key: other, knownHosts: known,
+                                     exit: .socket(lab.folder.path + "/out"), to: "127.0.0.1", port: end.port, tunneled: tunneled)
+            let ssh = try Running(SSHCommand.program, ["-F", lax] + hop, environment: SSHCommand.environment(askpass: nil, through: lab.socket()), in: lab.folder)
+            #expect(try await ssh.finish() == 255)
+            #expect(ssh.output.contains("Host key verification failed"), "\(ssh.output)")
+            #expect(server.log.count > before, "it did get there")
+            #expect(!server.running.output.contains("victim"))
+        }
+        #expect(!end.wasReached)
+    }
+
+    @Test(arguments: [true, false]) func aKeySettledMeanwhileWins(remember: Bool) async throws {
+        let lab = try Lab(), a = try await lab.server("Fake-A", trusted: nil), end = try await lab.server("Fake-End")
+        let tunnel = try lab.open(lab.save([("a", a), ("end", end)]))
+        #expect(await lab.saw("a unknown"))
+        let other = try await lab.key().key
+        try lab.keys.trust(host: "127.0.0.1", port: a.port, key: other)
+        tunnel.trust(a.key, remember: remember)
+        guard case .changedKey(let trusted, a.key) = tunnel.state else { Issue.record("\(tunnel.state)"); return }
+        #expect(trusted.key == other.key && tunnel.links.isEmpty)
+        #expect(a.received.isEmpty && !end.wasReached)
+    }
+
     // MARK: Passwords
 
     @Test func wrongPasswordIsAskedAgainForTheRightHopAndThenFails() async throws {
@@ -438,6 +470,20 @@ private final class Vault: PasswordVault {
         #expect(try route.map { try $0.savedPassword() } == ["Fake-A", "Fake-Folder"])
         #expect(try library.route(through: "", for: "x").isEmpty)
         #expect(try library.route(through: nil, for: "x").isEmpty)
+    }
+
+    /// The way was made for the old server, so the item's password isn't for it any more.
+    @Test func anEditedHopGivesAndSavesNoPassword() throws {
+        let lab = try Lab(), library = lab.library
+        let a = try library.save(Item(new: .ssh, name: "a", host: "a.example"), password: .set("Fake-A"))
+        let hop = try #require(try library.route(through: a, for: "x").first)
+        #expect(try hop.savedPassword() == "Fake-A")
+        var item = try #require(library[a])
+        item.host = "other.example"
+        try library.save(item, password: .set("Fake-Other"))
+        #expect(try hop.savedPassword() == nil)
+        try hop.savePassword?("Fake-Typed")
+        #expect(try library.savedPassword(for: a) == "Fake-Other")
     }
 
     @Test func missingTunnelIsRefused() throws {

@@ -27,9 +27,9 @@ final class Launch {
     func open() {
         do {
             let library = try Library(path: Self.file, vault: Self.vault)
-            try? library.removeUnusedPasswords()
             let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
-            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) })
+            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) },
+                             certificates: Result { try CertificateStore.open(path: keys.replacing("ssh-host-keys.json", with: "rdp-certificates.json")) })
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -78,16 +78,21 @@ final class AppModel {
     /// The item whose host key the user wants to forget.
     var forgetting: Item?
     private(set) var ssh: [String: SSHSession] = [:]
-    /// Goes up when a host key is trusted or forgotten, to refresh the properties panel.
-    private var hostKeyChanges = 0
+    private(set) var rdp: [String: RDPSession] = [:]
+    /// Goes up when a key or certificate is trusted or forgotten, to refresh the properties panel.
+    private var trustChanges = 0
     /// If the approved keys can't be read, no SSH connection is made at all.
     private let hostKeys: Result<HostKeyStore, any Error>
+    /// The same for certificates and remote desktops.
+    private let certificates: Result<CertificateStore, any Error>
     private var quick: [String: Item] = [:]
 
-    init(library: Library, hostKeys: Result<HostKeyStore, any Error>) {
+    init(library: Library, hostKeys: Result<HostKeyStore, any Error>, certificates: Result<CertificateStore, any Error>) {
+        self.certificates = certificates
         self.library = library
         self.hostKeys = hostKeys
-        applyBackupSettings()
+        // Only with the right backup folder in place, or passwords that backups still need would go.
+        if applyBackupSettings() { try? library.removeUnusedPasswords() }
         selection = library.items.first?.id
     }
 
@@ -122,17 +127,62 @@ final class AppModel {
     }
 
     private func start(_ item: Item) {
-        if item.kind == .ssh, ssh[item.id] == nil {
-            do {
+        do {
+            if item.kind == .ssh, ssh[item.id] == nil {
                 let session = try makeSession(item)
                 ssh[item.id] = session
                 session.start()
-            } catch {
-                notice = Notice(title: "No SSH connection was made", text: userMessage(error))
-                return
+            } else if item.kind == .rdp, rdp[item.id] == nil {
+                let session = try makeRDPSession(item)
+                rdp[item.id] = session
+                layout.open(item.id) // first, so the desktop gets the size of the tab
+                session.start()
             }
+        } catch {
+            notice = Notice(title: "No connection was made", text: userMessage(error))
+            return
         }
         layout.open(item.id)
+    }
+
+    private func makeRDPSession(_ item: Item) throws -> RDPSession {
+        let id = item.id, isSaved = library[id] != nil
+        let settings = isSaved ? try library.effective(for: id) : item.own
+        guard (settings[.tunnel] ?? "").isEmpty else {
+            throw ConnectionProblem(message: "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
+        }
+        guard ["", "never"].contains(settings[.gatewayUsage] ?? "") else {
+            // Never connect directly instead: that could be another machine entirely.
+            throw ConnectionProblem(message: "\(item.name) is set to use a gateway. Fairlead can't do that yet.")
+        }
+        // A stricter setting that can't be kept must stop the connection, not be ignored.
+        guard item.minTls != .tls13, ["", "off"].contains(settings[.credentialProtection] ?? "") else {
+            throw ConnectionProblem(message: "\(item.name) asks for \(item.minTls == .tls13 ? "TLS 1.3 only" : "credential protection"), which Fairlead can't enforce yet.")
+        }
+        var options = RDPOptions(host: item.host, port: item.port)
+        options.username = settings[.username] ?? ""
+        options.domain = settings[.domain] ?? ""
+        options.allowWithoutNLA = !item.nlaRequired
+        options.allowTLS10 = item.minTls == .tls10
+        options.playsSound = settings[.sound] == "local"
+        options.sharesPrinters = settings[.printers] == "on"
+        options.sharesSmartCards = settings[.smartCards] == "on"
+        let session = RDPSession(
+            id: id, name: item.name, options: options, certificates: certificates,
+            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
+            savePassword: isSaved ? { [library] password in
+                if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
+            } : nil)
+        session.onTrust = { [weak self] in self?.trustChanges += 1 }
+        session.screen.view.sendsKeyCombinations = settings[.keyCombinations] == "on"
+        return session
+    }
+
+    /// The first remote desktop that needs a decision about its certificate.
+    var certificateRequest: RDPSession? {
+        layout.openTabs.compactMap { rdp[$0] }.first {
+            switch $0.phase { case .unknownCertificate, .changedCertificate: true; default: false }
+        }
     }
 
     private func makeSession(_ item: Item) throws -> SSHSession {
@@ -144,9 +194,9 @@ final class AppModel {
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
             options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel,
-            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
             savePassword: isSaved ? { [library] password in
-                if let item = library[id] { try library.save(item, password: .set(password)) }
+                if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
             } : nil)
     }
 
@@ -157,35 +207,56 @@ final class AppModel {
         }
     }
 
-    func trustedKey(of item: Item) -> HostKey? {
-        _ = (hostKeyChanges, ssh[item.id]?.phase)
-        guard item.kind == .ssh else { return nil }
-        return (try? hostKeys.get())?.lookup(host: item.host, port: item.port)
+    /// What identifies this server, if the user approved it: a host key or a certificate.
+    func trustedIdentity(of item: Item) -> (title: String, fingerprint: String)? {
+        _ = (trustChanges, ssh[item.id]?.phase)
+        switch item.kind {
+        case .folder: return nil
+        case .ssh: return (try? hostKeys.get())?.lookup(host: item.host, port: item.port).map { ("Trusted host key", $0.fingerprint) }
+        case .rdp:
+            guard let approved = try? certificates.get().lookup(host: item.host, port: item.port) else { return nil }
+            return ("Trusted certificate", certificateFingerprint(sha256: approved.sha256).replacing("\n", with: " "))
+        }
     }
 
-    func forgetKey(of item: Item) throws {
-        try hostKeys.get().forget(host: item.host, port: item.port)
-        hostKeyChanges += 1
+    func forgetIdentity(of item: Item) throws {
+        if item.kind == .rdp { try certificates.get().forget(host: item.host, port: item.port) }
+        else { try hostKeys.get().forget(host: item.host, port: item.port) }
+        trustChanges += 1
     }
 
     func reveal(_ id: String) { selection = id; sidebarVisible = true }
 
     func closeSession(_ id: String) {
         ssh.removeValue(forKey: id)?.stop()
+        rdp.removeValue(forKey: id)?.stop()
         quick[id] = nil
         layout.close(id)
     }
 
-    /// Starts over: with the item's current settings, and a new look at the host key.
-    func reconnectActive() {
-        guard let id = layout.activeTab, let item = sessionItem(id), item.kind == .ssh else { return }
+    /// An open tab keeps its server when the item is edited. The item's password then
+    /// belongs to another server, and the tab's password doesn't belong to the item.
+    private static func isUnchanged(_ item: Item, in library: Library) -> Bool {
+        guard let now = library[item.id] else { return false }
+        return now.host == item.host && now.port == item.port && now.kind == item.kind
+    }
+
+    func reconnectActive() { if let id = layout.activeTab { reconnect(id) } }
+
+    /// Starts over: with the item's current settings, and a new look at its identity.
+    func reconnect(_ id: String) {
+        guard let item = sessionItem(id) else { return }
         ssh.removeValue(forKey: id)?.stop()
+        rdp.removeValue(forKey: id)?.stop()
         start(item)
     }
 
-    var canReconnect: Bool { layout.activeTab.flatMap { ssh[$0] } != nil }
-    var connectedCount: Int { ssh.values.count { $0.phase == .connected } }
-    func stopAll() { ssh.values.forEach { $0.stop() } }
+    var canReconnect: Bool { layout.activeTab != nil }
+    var connectedIDs: Set<String> {
+        Set(ssh.values.filter { $0.phase == .connected }.map(\.id) + rdp.values.filter { $0.phase == .connected }.map(\.id))
+    }
+    var connectedCount: Int { connectedIDs.count }
+    func stopAll() { ssh.values.forEach { $0.stop() }; rdp.values.forEach { $0.stop() } }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
         guard let target = parseQuickConnect(text: text) else { return false }

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ./Scripts/build-core.sh
+./Scripts/build-rdp.sh
 swift build -c release --product Fairlead
 bin="$(swift build -c release --show-bin-path)"
 app="dist/Fairlead.app"
@@ -17,6 +18,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Fairlead" "$bin/fairlead-askpass" "$app/Contents/MacOS/"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+cp -R Generated/rdp/licenses "$app/Contents/Resources/Licenses"
 
 # Ad-hoc signature with the hardened runtime. Distribution needs a Developer ID.
 codesign --force --options runtime --sign - "$app/Contents/MacOS/fairlead-askpass"

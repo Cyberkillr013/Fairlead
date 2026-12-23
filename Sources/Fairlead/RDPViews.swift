@@ -1,0 +1,216 @@
+import SwiftUI
+import FairleadKit
+
+/// The inside of a remote desktop tab.
+struct RDPSessionView: View {
+    let session: RDPSession
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RDPContainer(screen: session.screen).id(session.id).overlay { overlay }
+            statusBar
+        }
+        .background(.black)
+    }
+
+    @ViewBuilder private var overlay: some View {
+        switch session.phase {
+        case .needsPassword(let wrong): SignInPrompt(session: session, wrong: wrong).id(wrong)
+        case .connecting, .unknownCertificate:
+            dimmed { ProgressView("Connecting to \(session.options.host)…").controlSize(.large) }
+        case .reconnecting(let attempt, let total):
+            dimmed {
+                ProgressView().controlSize(.large)
+                Text("Connection lost. Reconnecting…").font(.title3.bold())
+                Text("Attempt \(attempt) of \(total). The certificate is checked again each time.")
+                Button("Stop Trying") { session.giveUp() }.controlSize(.large)
+            }
+        case .ended(let title, let detail):
+            dimmed {
+                Text(title).font(.title3.bold())
+                if !detail.isEmpty { Text(detail).multilineTextAlignment(.center).frame(maxWidth: 420) }
+                Button("Reconnect") { model.reconnect(session.id) }.controlSize(.large)
+            }
+        case .connected, .changedCertificate: EmptyView()
+        }
+    }
+
+    private func dimmed(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(spacing: 12, content: content).foregroundStyle(.white).environment(\.colorScheme, .dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.72))
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 7) {
+            Image(systemName: status.symbol)
+            Text(status.text).lineLimit(1)
+            Spacer()
+            if session.phase == .connected {
+                Button("Ctrl+Alt+Del") { session.screen.view.sendControlAltDelete() }
+            }
+        }
+        .font(.caption).foregroundStyle(status.color).controlSize(.small)
+        .padding(.horizontal, 16).frame(height: 30)
+        .background(Color(red: 0.05, green: 0.08, blue: 0.10)).environment(\.colorScheme, .dark)
+    }
+
+    private var status: (symbol: String, text: String, color: Color) {
+        let calm = Color(white: 0.75), good = Color(red: 0.56, green: 0.86, blue: 0.69), warn = Color(red: 1, green: 0.82, blue: 0.54)
+        return switch session.phase {
+        case .connected where session.hasException:
+            ("exclamationmark.triangle.fill", "Connected with a security exception: " + [
+                session.options.allowWithoutNLA ? "NLA isn't required" : nil, session.options.allowTLS10 ? "TLS 1.0 is allowed" : nil,
+            ].compactMap(\.self).joined(separator: ", "), warn)
+        case .connected where session.trustedOnce: ("lock.open", "Connected, certificate trusted for this session only", warn)
+        case .connected: ("lock.fill", "Connected, encrypted, certificate trusted", good)
+        case .needsPassword: ("key", "Waiting for your password", calm)
+        case .connecting: ("ellipsis.circle", "Connecting", calm)
+        case .unknownCertificate: ("questionmark.circle", "Waiting for you to check the certificate", warn)
+        case .changedCertificate: ("xmark.shield.fill", "Blocked: the certificate has changed", warn)
+        case .reconnecting: ("arrow.clockwise", "Not connected", calm)
+        case .ended(let title, _): ("bolt.slash", title, calm)
+        }
+    }
+}
+
+struct SignInPrompt: View {
+    let session: RDPSession, wrong: Bool
+    @ViewState private var username: String
+    @ViewState private var password = ""
+    @ViewState private var save = false
+    @FocusState private var focus: Field?
+    private enum Field { case username, password }
+
+    init(session: RDPSession, wrong: Bool) {
+        self.session = session; self.wrong = wrong
+        _username = ViewState(initialValue: session.options.username)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sign in to \(session.options.host)").font(.headline)
+            if wrong { Text("Signing in failed. Check the username and password.").foregroundStyle(.red) }
+            TextField("Username", text: $username).focused($focus, equals: .username)
+            SecureField("Password", text: $password).focused($focus, equals: .password).onSubmit(go)
+            if session.canSave { Toggle("Save password in Keychain", isOn: $save) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { session.giveUp() }.keyboardShortcut(.cancelAction)
+                Button("Connect", action: go).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(username.isEmpty || password.isEmpty)
+            }
+        }
+        .textFieldStyle(.roundedBorder).controlSize(.large)
+        .padding(20).frame(width: 380)
+        .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 18))
+        .shadow(radius: 30, y: 10).tint(.accentFill)
+        .onAppear { focus = username.isEmpty ? .username : .password }
+    }
+
+    private func go() {
+        guard !username.isEmpty, !password.isEmpty else { return }
+        let secret = password
+        password = ""
+        session.signIn(username: username, password: secret, save: save)
+    }
+}
+
+/// Asks about an unknown certificate, or explains why a changed one is blocked.
+struct CertificateDialog: View {
+    let session: RDPSession
+    @Environment(AppModel.self) private var model
+    @ViewState private var copied = false
+
+    var body: some View {
+        Group {
+            switch session.phase {
+            case .unknownCertificate(let details): unknown(details)
+            case .changedCertificate(let approved, let presented): changed(approved, presented)
+            default: Color.clear.frame(width: 1, height: 1)
+            }
+        }
+        .padding(24).tint(.accentFill)
+        .interactiveDismissDisabled().onExitCommand { session.dismissCertificate() }
+    }
+
+    private func unknown(_ c: CertificateDetails) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TrustHeading(symbol: "questionmark", color: .caution, title: "Fairlead doesn't know this server's certificate",
+                         text: "\(session.options.host), port \(String(session.options.port)). You haven't approved this certificate before, and your Mac doesn't trust it by itself.")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("SHA-256 fingerprint").fontWeight(.semibold)
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(c.fingerprint, forType: .string)
+                        copied = true
+                    }
+                    .controlSize(.small)
+                }
+                fingerprint(c)
+            }
+            .padding(14).background(.primary.opacity(0.06), in: .rect(cornerRadius: 12))
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 5) {
+                fact("Issued to", c.issuedTo)
+                fact("Issued by", c.issuedBy)
+                if !c.names.isEmpty { fact("For", c.names) }
+                if !c.validity.isEmpty { fact("Valid", c.validity) }
+                fact("Name", c.nameMatches ? "Matches the host you entered" : "Doesn't match the host you entered", warning: !c.nameMatches)
+                ForEach(c.reasons, id: \.self) { fact("Note", $0, warning: true) }
+            }
+            Text("Compare the fingerprint with one you got from the server itself. If you can't, don't connect. Your username and password have not been sent.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Trust and Connect") { session.trust(remember: true) }
+                Button("Connect Once") { session.trust(remember: false) }
+                Spacer()
+                Button("Don't Connect") { session.dismissCertificate() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+        }
+        .frame(width: 540)
+    }
+
+    private func changed(_ approved: CertificateDetails, _ presented: CertificateDetails) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TrustHeading(symbol: "xmark", color: .red, title: "Blocked: the certificate of \(session.name) has changed",
+                         text: "\(session.options.host) shows a different certificate from the one you trusted. Someone may be intercepting the connection. Fairlead did not connect and did not send your password.")
+            HStack(alignment: .top, spacing: 12) {
+                box(approved.approvedOn.map { "Trusted since \($0.formatted(date: .long, time: .omitted))" } ?? "Trusted for this session", approved)
+                    .background(.primary.opacity(0.06), in: .rect(cornerRadius: 12))
+                box("Shown just now", presented).background(.red.opacity(0.14), in: .rect(cornerRadius: 12))
+            }
+            Text("If you renewed or rebuilt this server, check the new fingerprint on the server first. Then use Forget in the properties panel, and Fairlead will ask you again the next time you connect. You can't continue from here.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Show in Properties") { model.reveal(session.id); session.dismissCertificate() }.disabled(model.library[session.id] == nil)
+                Spacer()
+                Button("Close") { session.dismissCertificate() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+        }
+        .frame(width: 640)
+    }
+
+    private func fact(_ title: String, _ value: String, warning: Bool = false) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(.secondary)
+            Text(verbatim: value).foregroundStyle(warning ? Color.caution : .primary).textSelection(.enabled).lineLimit(3)
+        }
+    }
+
+    private func box(_ title: String, _ c: CertificateDetails) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).fontWeight(.semibold)
+            fingerprint(c)
+            Text(verbatim: "Issued by \(c.issuedBy)").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Already split into rows of eight bytes, so it never wraps by itself.
+    private func fingerprint(_ c: CertificateDetails) -> some View {
+        Text(verbatim: c.fingerprint).font(.body.monospaced()).fixedSize().textSelection(.enabled)
+    }
+}

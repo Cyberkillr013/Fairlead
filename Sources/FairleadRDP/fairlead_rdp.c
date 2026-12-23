@@ -1,0 +1,1283 @@
+#define __STDC_WANT_LIB_EXT1__ 1
+#include "fairlead_rdp.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+
+#include <freerdp/channels/channels.h>
+#include <freerdp/channels/disp.h>
+#include <freerdp/client.h>
+#include <freerdp/client/channels.h>
+#include <freerdp/client/cmdline.h>
+#include <freerdp/client/disp.h>
+#include <freerdp/error.h>
+#include <freerdp/freerdp.h>
+#include <freerdp/gdi/gdi.h>
+#include <freerdp/graphics.h>
+#include <freerdp/input.h>
+#include <freerdp/settings.h>
+#include <winpr/input.h>
+#include <winpr/synch.h>
+#include <winpr/wlog.h>
+
+// Owned by root and always empty: FreeRDP is pointed here instead of ~/.config/freerdp,
+// so it can neither read nor write certificates, licences or scripts.
+#define NOWHERE "/var/empty/fairlead-rdp"
+
+// Values of FreeRDP_SelectedProtocol, from MS-RDPBCGR 2.2.1.2.1. 0 is RDP without TLS.
+#define PROTOCOL_SSL 1u    // TLS only
+#define PROTOCOL_HYBRID 2u // TLS, then Network Level Authentication
+
+#define MAX_QUEUED_INPUT 4096
+#define MAX_CURSOR_SIZE 384
+
+typedef struct {
+	enum { INPUT_MOUSE, INPUT_MOUSE_EXTENDED, INPUT_KEY, INPUT_UNICODE, INPUT_FOCUS } type;
+	uint16_t flags; // INPUT_KEY: bit 0 = down, bit 1 = repeat
+	uint16_t a, b;
+} input_event;
+
+typedef struct {
+	rdpClientContext common; // must be first
+	struct fairlead_rdp *owner;
+} context_t;
+
+typedef struct {
+	rdpPointer base; // must be first
+	uint8_t *pixels;
+} cursor_t;
+
+struct fairlead_rdp {
+	fairlead_rdp_callbacks callbacks;
+	void *ctx;
+
+	char *host, *username, *domain, *folder, *folder_name;
+	fairlead_rdp_options options; // its string pointers point at the copies above
+	char *password;
+	size_t password_len;
+
+	pthread_t thread; // for joining
+	bool free_on_exit; // only touched on the connection's thread
+
+	// Only touched on the connection's thread.
+	DispClientContext *disp;
+	bool disp_ready;
+	bool certificate_accepted, certificate_refused, redirect_refused, no_credentials;
+
+	// Everything below is guarded by `lock`.
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	pthread_t self; // set by the connection's thread itself; valid when `running`
+	bool running;
+	bool started, finished, cancelled, timed_out, connected, deciding;
+	uint64_t deadline_ns;
+	rdpContext *context; // NULL whenever other threads must not touch it
+	HANDLE wake;
+	input_event *queue;
+	size_t queue_len, queue_cap;
+	bool size_wanted;
+	uint32_t want_width, want_height, want_scale;
+};
+
+// MARK: Helpers
+
+static uint64_t now_ns(void)
+{
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static fairlead_rdp *owner_of(rdpContext *context)
+{
+	return ((context_t *)context)->owner;
+}
+
+static void wipe_free(char **text, size_t len)
+{
+	if (*text)
+		memset_s(*text, len, 0, len);
+	free(*text);
+	*text = NULL;
+}
+
+static bool is_cancelled(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool cancelled = rdp->cancelled || rdp->timed_out;
+	pthread_mutex_unlock(&rdp->lock);
+	return cancelled;
+}
+
+static void report(fairlead_rdp *rdp, fairlead_rdp_state state, fairlead_rdp_error error,
+                   const char *message)
+{
+	if (rdp->callbacks.state)
+		rdp->callbacks.state(rdp->ctx, state, error, message ? message : "");
+}
+
+const char *fairlead_rdp_error_text(fairlead_rdp_error error)
+{
+	switch (error) {
+	case FAIRLEAD_RDP_OK:
+		return "";
+	case FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT:
+		return "The connection settings are not valid.";
+	case FAIRLEAD_RDP_ERROR_INTERNAL:
+		return "The connection could not be started.";
+	case FAIRLEAD_RDP_ERROR_CANCELLED:
+		return "Disconnected.";
+	case FAIRLEAD_RDP_ERROR_HOST_NOT_FOUND:
+		return "No computer with this name was found.";
+	case FAIRLEAD_RDP_ERROR_UNREACHABLE:
+		return "The computer could not be reached. It may be off, or not allow remote desktop "
+		       "connections.";
+	case FAIRLEAD_RDP_ERROR_TIMEOUT:
+		return "The computer did not answer in time.";
+	case FAIRLEAD_RDP_ERROR_SECURITY_REFUSED:
+		return "The computer does not offer the security that this connection requires.";
+	case FAIRLEAD_RDP_ERROR_TLS:
+		return "An encrypted connection could not be set up. The computer may only support "
+		       "outdated encryption.";
+	case FAIRLEAD_RDP_ERROR_CERTIFICATE_REFUSED:
+		return "The computer's certificate was not accepted.";
+	case FAIRLEAD_RDP_ERROR_LOGIN:
+		return "Signing in failed. Check the user name and password.";
+	case FAIRLEAD_RDP_ERROR_REDIRECT_REFUSED:
+		return "The server tried to send this connection to another computer, which is not "
+		       "supported.";
+	case FAIRLEAD_RDP_ERROR_CONNECTION_LOST:
+		return "The connection was lost.";
+	case FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER:
+		return "The computer ended the session.";
+	}
+	return "Unknown error.";
+}
+
+// MARK: Certificates
+
+static bool name_matches(X509 *cert, const char *host)
+{
+	ASN1_OCTET_STRING *address = a2i_IPADDRESS(host);
+	if (address) {
+		ASN1_OCTET_STRING_free(address);
+		return X509_check_ip_asc(cert, host, 0) == 1;
+	}
+	return X509_check_host(cert, host, 0, 0, NULL) == 1;
+}
+
+static uint32_t certificate_flags(X509 *cert, const char *host)
+{
+	uint32_t flags = 0;
+	if (!name_matches(cert, host))
+		flags |= FAIRLEAD_RDP_CERT_FLAG_HOST_MISMATCH;
+	// X509_cmp_current_time: -1 = in the past, 1 = in the future, 0 = unreadable date
+	if (X509_cmp_current_time(X509_get0_notAfter(cert)) != 1)
+		flags |= FAIRLEAD_RDP_CERT_FLAG_EXPIRED;
+	if (X509_cmp_current_time(X509_get0_notBefore(cert)) != -1)
+		flags |= FAIRLEAD_RDP_CERT_FLAG_NOT_YET_VALID;
+	if (X509_self_signed(cert, 0) == 1)
+		flags |= FAIRLEAD_RDP_CERT_FLAG_SELF_SIGNED;
+	ERR_clear_error();
+	return flags;
+}
+
+static bool protocol_allowed(const fairlead_rdp *rdp, const rdpSettings *settings)
+{
+	const UINT32 protocol = freerdp_settings_get_uint32(settings, FreeRDP_SelectedProtocol);
+	return protocol == PROTOCOL_HYBRID || (protocol == PROTOCOL_SSL && rdp->options.allow_no_nla);
+}
+
+static bool ask_about_certificate(fairlead_rdp *rdp, const BYTE *pem, size_t pem_len,
+                                  const char *host, UINT16 port)
+{
+	if (!rdp->callbacks.decide || !host || !pem || pem_len == 0 || pem_len > INT_MAX)
+		return false;
+
+	// The server's own certificate comes first, followed by the rest of its chain.
+	BIO *bio = BIO_new_mem_buf(pem, (int)pem_len);
+	X509 *cert = bio ? PEM_read_bio_X509(bio, NULL, NULL, NULL) : NULL;
+	BIO_free(bio);
+	unsigned char *der = NULL;
+	const int der_len = cert ? i2d_X509(cert, &der) : 0;
+
+	int answer = FAIRLEAD_RDP_CERT_REFUSE;
+	if (der && der_len > 0) {
+		const uint32_t flags = certificate_flags(cert, host);
+		const uint64_t asked = now_ns();
+		pthread_mutex_lock(&rdp->lock);
+		rdp->deciding = true;
+		pthread_mutex_unlock(&rdp->lock);
+
+		answer = rdp->callbacks.decide(rdp->ctx, host, port, der, (size_t)der_len, flags);
+
+		pthread_mutex_lock(&rdp->lock);
+		rdp->deciding = false;
+		rdp->deadline_ns += now_ns() - asked;
+		pthread_mutex_unlock(&rdp->lock);
+	}
+	OPENSSL_free(der);
+	X509_free(cert);
+	ERR_clear_error();
+	return answer == FAIRLEAD_RDP_CERT_ACCEPT_ONCE;
+}
+
+// FreeRDP does not see the user name or password before the certificate is accepted. This
+// also keeps the user name out of the first, unencrypted packet, where FreeRDP would
+// otherwise put it as a cookie.
+static bool hand_over_credentials(fairlead_rdp *rdp, rdpSettings *settings)
+{
+	if (!rdp->password)
+		return true; // already done
+	const bool ok = freerdp_settings_set_string(settings, FreeRDP_Username, rdp->username) &&
+	                freerdp_settings_set_string(settings, FreeRDP_Domain, rdp->domain) &&
+	                freerdp_settings_set_string_len(settings, FreeRDP_Password, rdp->password,
+	                                                rdp->password_len);
+	wipe_free(&rdp->password, rdp->password_len);
+	return ok;
+}
+
+// With ExternalCertificateManagement on, FreeRDP asks here about every certificate, also
+// ones it would consider valid, and uses neither its certificate store nor its
+// "ignore"/"tofu" shortcuts. (libfreerdp/crypto/tls.c, tls_verify_certificate)
+static int verify_x509(freerdp *instance, const BYTE *pem, size_t pem_len, const char *host,
+                       UINT16 port, DWORD freerdp_flags)
+{
+	fairlead_rdp *rdp = owner_of(instance->context);
+	rdpSettings *settings = instance->context->settings;
+
+	// Gateways, web requests and redirected connections are never used.
+	const DWORD unexpected = VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_HTTP |
+	                         VERIFY_CERT_FLAG_REDIRECT;
+	const bool accepted = !(freerdp_flags & unexpected) && protocol_allowed(rdp, settings) &&
+	                      ask_about_certificate(rdp, pem, pem_len, host, port);
+	if (is_cancelled(rdp))
+		return -1;
+	if (!accepted) {
+		rdp->certificate_refused = true;
+		return -1;
+	}
+	// FreeRDP would try to log in with an empty password; nobody wants that by accident.
+	if (freerdp_settings_get_uint32(settings, FreeRDP_SelectedProtocol) == PROTOCOL_HYBRID &&
+	    rdp->password && (rdp->username[0] == 0 || rdp->password[0] == 0)) {
+		rdp->no_credentials = true;
+		return -1;
+	}
+	if (!hand_over_credentials(rdp, settings))
+		return -1;
+	rdp->certificate_accepted = true;
+	report(rdp, FAIRLEAD_RDP_STATE_AUTHENTICATING, FAIRLEAD_RDP_OK, "");
+	return 2; // 2 = this session only; 1 would mean "and store it"
+}
+
+// The older callbacks are not used with ExternalCertificateManagement. FreeRDP's client
+// library installs versions that ask on the terminal, so replace them by a refusal.
+static DWORD refuse_certificate(freerdp *instance, const char *host, UINT16 port,
+                                const char *common_name, const char *subject, const char *issuer,
+                                const char *fingerprint, DWORD flags)
+{
+	(void)host, (void)port, (void)common_name, (void)subject, (void)issuer, (void)fingerprint;
+	(void)flags;
+	owner_of(instance->context)->certificate_refused = true;
+	return 0;
+}
+
+static DWORD refuse_changed_certificate(freerdp *instance, const char *host, UINT16 port,
+                                        const char *common_name, const char *subject,
+                                        const char *issuer, const char *fingerprint,
+                                        const char *old_subject, const char *old_issuer,
+                                        const char *old_fingerprint, DWORD flags)
+{
+	(void)old_subject, (void)old_issuer, (void)old_fingerprint;
+	return refuse_certificate(instance, host, port, common_name, subject, issuer, fingerprint,
+	                          flags);
+}
+
+// FreeRDP asks here when it has no user name or password.
+static BOOL authenticate(freerdp *instance, char **username, char **password, char **domain,
+                         rdp_auth_reason reason)
+{
+	(void)username, (void)password, (void)domain;
+	// Without NLA it asks before the certificate is known. Continue without; the
+	// credentials follow when the certificate has been accepted.
+	if (reason == AUTH_TLS)
+		return TRUE;
+	owner_of(instance->context)->no_credentials = true;
+	return FALSE;
+}
+
+// A redirecting server can name the next computer's certificate, and FreeRDP then accepts
+// that one without asking (rdp_set_target_certificate). Refuse before anything connects.
+static BOOL refuse_redirect(freerdp *instance)
+{
+	owner_of(instance->context)->redirect_refused = true;
+	return FALSE;
+}
+
+// MARK: Settings
+
+static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
+{
+	const fairlead_rdp_options *o = &rdp->options;
+	const struct {
+		FreeRDP_Settings_Keys_Bool key;
+		BOOL value;
+	} flags[] = {
+		// Certificates: only our callback decides.
+		{ FreeRDP_ExternalCertificateManagement, TRUE },
+		{ FreeRDP_IgnoreCertificate, FALSE },
+		{ FreeRDP_AutoAcceptCertificate, FALSE },
+		{ FreeRDP_AutoDenyCertificate, FALSE },
+
+		// Security layer. RdpSecurity is the old one without TLS: never.
+		{ FreeRDP_NegotiateSecurityLayer, TRUE },
+		{ FreeRDP_NlaSecurity, TRUE },
+		{ FreeRDP_TlsSecurity, o->allow_no_nla },
+		{ FreeRDP_RdpSecurity, FALSE },
+		{ FreeRDP_UseRdpSecurityLayer, FALSE },
+		{ FreeRDP_ExtSecurity, FALSE },
+		{ FreeRDP_RdstlsSecurity, FALSE },
+		{ FreeRDP_AadSecurity, FALSE },
+		{ FreeRDP_Authentication, TRUE }, // FALSE would skip NLA after TLS
+		{ FreeRDP_RestrictedAdminModeRequired, FALSE },
+		{ FreeRDP_RemoteCredentialGuard, FALSE },
+		{ FreeRDP_SmartcardLogon, FALSE },
+
+		// One direct connection to one computer.
+		{ FreeRDP_GatewayEnabled, FALSE },
+		{ FreeRDP_AutoReconnectionEnabled, FALSE },
+		{ FreeRDP_SupportMultitransport, FALSE },
+		{ FreeRDP_SupportMultitransportUdp, FALSE },
+		{ FreeRDP_RemoteAssistanceMode, FALSE },
+		{ FreeRDP_ConnectChildSession, FALSE },
+		{ FreeRDP_VmConnectMode, FALSE },
+
+		// Nothing on disk.
+		{ FreeRDP_OldLicenseBehaviour, TRUE }, // TRUE = do not store licences
+		{ FreeRDP_BitmapCachePersistEnabled, FALSE },
+		{ FreeRDP_TransportDump, FALSE },
+		{ FreeRDP_DumpRemoteFx, FALSE },
+		{ FreeRDP_UseCommonStdioCallbacks, FALSE },
+		{ FreeRDP_CredentialsFromStdin, FALSE },
+
+		// Sharing. NetworkAutoDetect and heartbeats would switch DeviceRedirection on.
+		{ FreeRDP_RedirectClipboard, FALSE }, // TODO(milestone 6)
+		{ FreeRDP_RedirectDrives, FALSE },
+		{ FreeRDP_RedirectHomeDrive, FALSE },
+		{ FreeRDP_RedirectPrinters, o->share_printers },
+		{ FreeRDP_RedirectSmartCards, o->share_smartcards },
+		{ FreeRDP_RedirectSerialPorts, FALSE },
+		{ FreeRDP_RedirectParallelPorts, FALSE },
+		{ FreeRDP_RedirectWebAuthN, FALSE },
+		{ FreeRDP_DeviceRedirection, o->share_folder || o->share_printers || o->share_smartcards },
+		{ FreeRDP_AudioPlayback, o->play_audio },
+		{ FreeRDP_AudioCapture, FALSE },
+		{ FreeRDP_RemoteConsoleAudio, FALSE },
+		{ FreeRDP_NetworkAutoDetect, FALSE },
+		{ FreeRDP_SupportHeartbeatPdu, FALSE },
+
+		// Picture. "Synchronous" keeps all channel work on the connection's thread.
+		{ FreeRDP_SynchronousStaticChannels, TRUE },
+		{ FreeRDP_SynchronousDynamicChannels, TRUE },
+		{ FreeRDP_SoftwareGdi, TRUE },
+		{ FreeRDP_SupportDynamicChannels, TRUE },
+		{ FreeRDP_SupportGraphicsPipeline, TRUE },
+		{ FreeRDP_GfxH264, TRUE },
+		{ FreeRDP_GfxAVC444, TRUE },
+		{ FreeRDP_GfxAVC444v2, TRUE },
+		{ FreeRDP_SupportDisplayControl, TRUE },
+		{ FreeRDP_DynamicResolutionUpdate, TRUE },
+	};
+	for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++)
+		if (!freerdp_settings_set_bool(s, flags[i].key, flags[i].value) ||
+		    freerdp_settings_get_bool(s, flags[i].key) != flags[i].value)
+			return false;
+
+	// Paths and helpers FreeRDP would otherwise take from the home folder. ActionScript is
+	// a script it would run; the default is ~/.config/freerdp/action.sh.
+	const struct {
+		FreeRDP_Settings_Keys_String key;
+		const char *value;
+	} strings[] = {
+		{ FreeRDP_ServerHostname, o->host },
+		{ FreeRDP_HomePath, NOWHERE },
+		{ FreeRDP_ConfigPath, NOWHERE },
+		{ FreeRDP_LicenseStorePath, NOWHERE },
+		{ FreeRDP_ActionScript, NULL },
+		{ FreeRDP_CertificateAcceptedFingerprints, NULL },
+		{ FreeRDP_CertificateName, NULL },
+		{ FreeRDP_UserSpecifiedServerName, NULL },
+		{ FreeRDP_AcceptedCert, NULL },
+		{ FreeRDP_RedirectionAcceptedCert, NULL },
+		{ FreeRDP_TlsSecretsFile, NULL },
+		{ FreeRDP_KeyboardPipeName, NULL },
+		{ FreeRDP_SspiModule, NULL },
+		{ FreeRDP_WinSCardModule, NULL },
+		{ FreeRDP_Username, NULL }, // see hand_over_credentials
+		{ FreeRDP_Domain, NULL },
+		{ FreeRDP_Password, NULL },
+	};
+	for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++)
+		if (!freerdp_settings_set_string(s, strings[i].key, strings[i].value))
+			return false;
+
+	const uint32_t scale = o->scale_percent;
+	const struct {
+		FreeRDP_Settings_Keys_UInt32 key;
+		UINT32 value;
+	} numbers[] = {
+		{ FreeRDP_ServerPort, o->port },
+		{ FreeRDP_ProxyType, PROXY_TYPE_IGNORE },
+		// OpenSSL level 2 refuses keys and ciphers weaker than 112 bits. TLS 1.0 and 1.1
+		// sign with SHA-1, which only level 0 permits.
+		{ FreeRDP_TlsSecLevel, o->allow_tls10 ? 0 : 2 },
+		{ FreeRDP_AuthenticationLevel, 2 }, // 0 would skip certificate checks
+		{ FreeRDP_TcpConnectTimeout, o->connect_timeout_ms },
+		{ FreeRDP_TcpAckTimeout, o->connect_timeout_ms },
+		{ FreeRDP_DesktopWidth, o->width },
+		{ FreeRDP_DesktopHeight, o->height },
+		{ FreeRDP_DesktopScaleFactor, scale },
+		{ FreeRDP_DeviceScaleFactor, scale >= 180 ? 180 : scale >= 140 ? 140 : 100 },
+		{ FreeRDP_ColorDepth, 32 },
+		{ FreeRDP_ConnectionType, CONNECTION_TYPE_LAN },
+		{ FreeRDP_KeyboardLayout, o->keyboard_layout },
+	};
+	for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
+		if (!freerdp_settings_set_uint32(s, numbers[i].key, numbers[i].value))
+			return false;
+
+	if (!freerdp_settings_set_uint16(s, FreeRDP_TLSMinVersion,
+	                                 o->allow_tls10 ? TLS1_VERSION : TLS1_2_VERSION) ||
+	    !freerdp_settings_set_uint16(s, FreeRDP_TLSMaxVersion, 0)) // 0 = newest
+		return false;
+
+	if (o->share_folder) {
+		const char *const drive[] = { "drive", o->share_folder_name, o->share_folder };
+		if (!freerdp_client_add_device_channel(s, 3, drive))
+			return false;
+	}
+	return true;
+}
+
+// MARK: Picture and cursor
+
+static BOOL begin_paint(rdpContext *context)
+{
+	HGDI_WND hwnd = context->gdi->primary->hdc->hwnd;
+	hwnd->invalid->null = TRUE;
+	hwnd->ninvalid = 0;
+	return TRUE;
+}
+
+static BOOL end_paint(rdpContext *context)
+{
+	fairlead_rdp *rdp = owner_of(context);
+	const rdpGdi *gdi = context->gdi;
+	const HGDI_RGN dirty = gdi->primary->hdc->hwnd->invalid;
+	if (dirty->null || !rdp->callbacks.frame || gdi->width <= 0 || gdi->height <= 0)
+		return TRUE;
+
+	const int64_t left = MAX(dirty->x, 0), top = MAX(dirty->y, 0);
+	const int64_t right = MIN((int64_t)dirty->x + dirty->w, gdi->width);
+	const int64_t bottom = MIN((int64_t)dirty->y + dirty->h, gdi->height);
+	if (right <= left || bottom <= top)
+		return TRUE;
+	const fairlead_rdp_frame frame = {
+		.pixels = gdi->primary_buffer,
+		.width = (uint32_t)gdi->width,
+		.height = (uint32_t)gdi->height,
+		.stride = gdi->stride,
+		.dirty_x = (uint32_t)left,
+		.dirty_y = (uint32_t)top,
+		.dirty_width = (uint32_t)(right - left),
+		.dirty_height = (uint32_t)(bottom - top),
+	};
+	rdp->callbacks.frame(rdp->ctx, &frame);
+	return TRUE;
+}
+
+static void report_size(fairlead_rdp *rdp, const rdpGdi *gdi)
+{
+	if (rdp->callbacks.resize)
+		rdp->callbacks.resize(rdp->ctx, (uint32_t)gdi->width, (uint32_t)gdi->height);
+}
+
+static BOOL desktop_resize(rdpContext *context)
+{
+	const UINT32 width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
+	const UINT32 height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
+	if (!gdi_resize(context->gdi, width, height))
+		return FALSE;
+	report_size(owner_of(context), context->gdi);
+	return TRUE;
+}
+
+static BOOL cursor_new(rdpContext *context, rdpPointer *pointer)
+{
+	cursor_t *cursor = (cursor_t *)pointer;
+	if (pointer->width == 0 || pointer->height == 0 || pointer->width > MAX_CURSOR_SIZE ||
+	    pointer->height > MAX_CURSOR_SIZE)
+		return FALSE;
+	cursor->pixels = calloc((size_t)pointer->width * pointer->height, 4);
+	if (!cursor->pixels)
+		return FALSE;
+	return freerdp_image_copy_from_pointer_data(
+	    cursor->pixels, PIXEL_FORMAT_BGRA32, pointer->width * 4, 0, 0, pointer->width,
+	    pointer->height, pointer->xorMaskData, pointer->lengthXorMask, pointer->andMaskData,
+	    pointer->lengthAndMask, pointer->xorBpp, &context->gdi->palette);
+}
+
+static void cursor_free(rdpContext *context, rdpPointer *pointer)
+{
+	(void)context;
+	cursor_t *cursor = (cursor_t *)pointer;
+	free(cursor->pixels);
+	cursor->pixels = NULL;
+}
+
+static BOOL cursor_set(rdpContext *context, rdpPointer *pointer)
+{
+	fairlead_rdp *rdp = owner_of(context);
+	const cursor_t *cursor = (const cursor_t *)pointer;
+	if (rdp->callbacks.cursor && cursor->pixels) {
+		const fairlead_rdp_cursor shown = {
+			.kind = FAIRLEAD_RDP_CURSOR_IMAGE,
+			.pixels = cursor->pixels,
+			.width = pointer->width,
+			.height = pointer->height,
+			.hotspot_x = MIN(pointer->xPos, pointer->width - 1),
+			.hotspot_y = MIN(pointer->yPos, pointer->height - 1),
+		};
+		rdp->callbacks.cursor(rdp->ctx, &shown);
+	}
+	return TRUE;
+}
+
+static BOOL cursor_simple(rdpContext *context, fairlead_rdp_cursor_kind kind)
+{
+	fairlead_rdp *rdp = owner_of(context);
+	if (rdp->callbacks.cursor)
+		rdp->callbacks.cursor(rdp->ctx, &(fairlead_rdp_cursor){ .kind = kind });
+	return TRUE;
+}
+
+static BOOL cursor_hide(rdpContext *context)
+{
+	return cursor_simple(context, FAIRLEAD_RDP_CURSOR_HIDDEN);
+}
+
+static BOOL cursor_default(rdpContext *context)
+{
+	return cursor_simple(context, FAIRLEAD_RDP_CURSOR_DEFAULT);
+}
+
+// Moving the Mac's own pointer because a server says so is not wanted.
+static BOOL cursor_position(rdpContext *context, UINT32 x, UINT32 y)
+{
+	(void)context, (void)x, (void)y;
+	return TRUE;
+}
+
+// MARK: FreeRDP life cycle
+
+static UINT display_caps(DispClientContext *disp, UINT32 monitors, UINT32 factor_a, UINT32 factor_b)
+{
+	(void)monitors, (void)factor_a, (void)factor_b;
+	fairlead_rdp *rdp = disp->custom;
+	rdp->disp_ready = true;
+	SetEvent(rdp->wake); // a size may be waiting
+	return CHANNEL_RC_OK;
+}
+
+static void channel_connected(void *context, const ChannelConnectedEventArgs *event)
+{
+	fairlead_rdp *rdp = owner_of(context);
+	if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) {
+		rdp->disp = event->pInterface;
+		rdp->disp->custom = rdp;
+		rdp->disp->DisplayControlCaps = display_caps;
+	} else {
+		freerdp_client_OnChannelConnectedEventHandler(context, event);
+	}
+}
+
+static void channel_disconnected(void *context, const ChannelDisconnectedEventArgs *event)
+{
+	fairlead_rdp *rdp = owner_of(context);
+	if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) {
+		rdp->disp = NULL;
+		rdp->disp_ready = false;
+	} else {
+		freerdp_client_OnChannelDisconnectedEventHandler(context, event);
+	}
+}
+
+static BOOL pre_connect(freerdp *instance)
+{
+	fairlead_rdp *rdp = owner_of(instance->context);
+	// freerdp_connect has just cleared its abort event, so a disconnect from before that
+	// must be noticed here.
+	if (is_cancelled(rdp) || !apply_settings(rdp, instance->context->settings))
+		return FALSE;
+	return PubSub_SubscribeChannelConnected(instance->context->pubSub, channel_connected) >= 0 &&
+	       PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
+	                                           channel_disconnected) >= 0;
+}
+
+static BOOL post_connect(freerdp *instance)
+{
+	rdpContext *context = instance->context;
+	fairlead_rdp *rdp = owner_of(context);
+
+	// Logged in, so the password is no longer needed. FreeRDP clears a string's memory
+	// before releasing it.
+	if (!freerdp_settings_set_string(context->settings, FreeRDP_Password, NULL))
+		return FALSE;
+	// Cannot happen; if it ever does, do not show a session that skipped the checks.
+	if (!rdp->certificate_accepted || !protocol_allowed(rdp, context->settings))
+		return FALSE;
+
+	if (!gdi_init(instance, PIXEL_FORMAT_BGRX32))
+		return FALSE;
+	const rdpPointer pointer = {
+		.size = sizeof(cursor_t),
+		.New = cursor_new,
+		.Free = cursor_free,
+		.Set = cursor_set,
+		.SetNull = cursor_hide,
+		.SetDefault = cursor_default,
+		.SetPosition = cursor_position,
+	};
+	graphics_register_pointer(context->graphics, &pointer);
+	context->update->BeginPaint = begin_paint;
+	context->update->EndPaint = end_paint;
+	context->update->DesktopResize = desktop_resize;
+	report_size(rdp, context->gdi);
+	return TRUE;
+}
+
+static void post_disconnect(freerdp *instance)
+{
+	PubSub_UnsubscribeChannelConnected(instance->context->pubSub, channel_connected);
+	PubSub_UnsubscribeChannelDisconnected(instance->context->pubSub, channel_disconnected);
+	gdi_free(instance);
+}
+
+static BOOL ignore_session_info(rdpContext *context, UINT32 type, const void *data)
+{
+	(void)context, (void)type, (void)data;
+	return TRUE;
+}
+
+// Runs after FreeRDP's client library installed its own callbacks, several of which use
+// the terminal. Every one of them is replaced or removed.
+static BOOL client_new(freerdp *instance, rdpContext *context)
+{
+	instance->PreConnect = pre_connect;
+	instance->PostConnect = post_connect;
+	instance->PostDisconnect = post_disconnect;
+	instance->VerifyX509Certificate = verify_x509;
+	instance->VerifyCertificateEx = refuse_certificate;
+	instance->VerifyChangedCertificateEx = refuse_changed_certificate;
+	instance->AuthenticateEx = authenticate;
+	instance->Redirect = refuse_redirect;
+	instance->ChooseSmartcard = NULL;
+	instance->PresentGatewayMessage = NULL;
+	instance->LogonErrorInfo = NULL;
+	instance->GetAccessToken = NULL;
+	instance->RetryDialog = NULL;
+	context->update->SaveSessionInfo = ignore_session_info;
+	return TRUE;
+}
+
+static void silence_logging(void)
+{
+	WLog_SetLogLevel(WLog_GetRoot(), WLOG_OFF);
+}
+
+static fairlead_rdp_error classify(fairlead_rdp *rdp, UINT32 code, bool was_connected)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool cancelled = rdp->cancelled, timed_out = rdp->timed_out;
+	pthread_mutex_unlock(&rdp->lock);
+
+	if (cancelled)
+		return FAIRLEAD_RDP_ERROR_CANCELLED;
+	if (rdp->redirect_refused)
+		return FAIRLEAD_RDP_ERROR_REDIRECT_REFUSED;
+	if (rdp->certificate_refused)
+		return FAIRLEAD_RDP_ERROR_CERTIFICATE_REFUSED;
+	if (rdp->no_credentials)
+		return FAIRLEAD_RDP_ERROR_LOGIN;
+	if (timed_out)
+		return FAIRLEAD_RDP_ERROR_TIMEOUT;
+	if (GET_FREERDP_ERROR_CLASS(code) == FREERDP_ERROR_ERRINFO_CLASS)
+		return FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER;
+	if (was_connected)
+		return FAIRLEAD_RDP_ERROR_CONNECTION_LOST;
+
+	switch (code) {
+	case FREERDP_ERROR_PRE_CONNECT_FAILED:
+	case FREERDP_ERROR_POST_CONNECT_FAILED:
+		return FAIRLEAD_RDP_ERROR_INTERNAL;
+	case FREERDP_ERROR_DNS_ERROR:
+	case FREERDP_ERROR_DNS_NAME_NOT_FOUND:
+		return FAIRLEAD_RDP_ERROR_HOST_NOT_FOUND;
+	case FREERDP_ERROR_CONNECT_FAILED:
+	case FREERDP_ERROR_CONNECT_TARGET_BOOTING:
+		return FAIRLEAD_RDP_ERROR_UNREACHABLE;
+	case FREERDP_ERROR_CONNECT_ACTIVATION_TIMEOUT:
+		return FAIRLEAD_RDP_ERROR_TIMEOUT;
+	case FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED:
+	case FREERDP_ERROR_CONNECT_HYBRID_REQUIRED_BY_SERVER:
+		return FAIRLEAD_RDP_ERROR_SECURITY_REFUSED;
+	case FREERDP_ERROR_TLS_CONNECT_FAILED:
+		return rdp->certificate_accepted ? FAIRLEAD_RDP_ERROR_CONNECTION_LOST
+		                                 : FAIRLEAD_RDP_ERROR_TLS;
+	case FREERDP_ERROR_AUTHENTICATION_FAILED:
+	case FREERDP_ERROR_INSUFFICIENT_PRIVILEGES:
+	case FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED:
+	case FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE:
+	case FREERDP_ERROR_CONNECT_PASSWORD_CERTAINLY_EXPIRED:
+	case FREERDP_ERROR_CONNECT_ACCOUNT_DISABLED:
+	case FREERDP_ERROR_CONNECT_CLIENT_REVOKED:
+	case FREERDP_ERROR_CONNECT_LOGON_FAILURE:
+	case FREERDP_ERROR_CONNECT_WRONG_PASSWORD:
+	case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
+	case FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION:
+	case FREERDP_ERROR_CONNECT_ACCOUNT_LOCKED_OUT:
+	case FREERDP_ERROR_CONNECT_ACCOUNT_EXPIRED:
+	case FREERDP_ERROR_CONNECT_LOGON_TYPE_NOT_GRANTED:
+	case FREERDP_ERROR_CONNECT_NO_OR_MISSING_CREDENTIALS:
+	case FREERDP_ERROR_CONNECT_NTLM_BLOCKED:
+		return FAIRLEAD_RDP_ERROR_LOGIN;
+	default:
+		return FAIRLEAD_RDP_ERROR_CONNECTION_LOST;
+	}
+}
+
+static const char *detail(fairlead_rdp *rdp, fairlead_rdp_error error, UINT32 code)
+{
+	if (error == FAIRLEAD_RDP_ERROR_LOGIN) {
+		switch (code) {
+		case FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED:
+		case FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE:
+		case FREERDP_ERROR_CONNECT_PASSWORD_CERTAINLY_EXPIRED:
+			return "The password has expired and must be changed.";
+		case FREERDP_ERROR_CONNECT_ACCOUNT_LOCKED_OUT:
+			return "The account is locked.";
+		case FREERDP_ERROR_CONNECT_ACCOUNT_DISABLED:
+		case FREERDP_ERROR_CONNECT_ACCOUNT_EXPIRED:
+			return "The account is disabled or has expired.";
+		case FREERDP_ERROR_INSUFFICIENT_PRIVILEGES:
+		case FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION:
+		case FREERDP_ERROR_CONNECT_LOGON_TYPE_NOT_GRANTED:
+			return "This account is not allowed to connect remotely.";
+		default:
+			break;
+		}
+		if (rdp->no_credentials)
+			return "A user name and password are needed.";
+	}
+	if (error == FAIRLEAD_RDP_ERROR_SECURITY_REFUSED && !rdp->options.allow_no_nla)
+		return "The computer does not offer Network Level Authentication, which this "
+		       "connection requires.";
+	return fairlead_rdp_error_text(error);
+}
+
+// MARK: Threads
+
+// Ends a connection attempt that takes too long, and repeats a cancel until it has worked:
+// FreeRDP clears its abort event in some places, which could swallow a single one.
+static void *watchdog(void *argument)
+{
+	fairlead_rdp *rdp = argument;
+	pthread_mutex_lock(&rdp->lock);
+	while (!rdp->finished) {
+		if (!rdp->connected && !rdp->deciding && !rdp->cancelled && now_ns() >= rdp->deadline_ns)
+			rdp->timed_out = true;
+		const bool stop = rdp->cancelled || rdp->timed_out;
+		if (stop && rdp->context)
+			freerdp_abort_connect_context(rdp->context);
+		if (stop || !rdp->connected) {
+			const struct timespec tick = { .tv_nsec = 100 * 1000 * 1000 };
+			pthread_cond_timedwait_relative_np(&rdp->changed, &rdp->lock, &tick);
+		} else {
+			pthread_cond_wait(&rdp->changed, &rdp->lock);
+		}
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	return NULL;
+}
+
+static void send_size(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool wanted = rdp->size_wanted && rdp->disp && rdp->disp_ready;
+	const uint32_t scale = rdp->want_scale;
+	DISPLAY_CONTROL_MONITOR_LAYOUT layout = {
+		.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY,
+		.Width = rdp->want_width,
+		.Height = rdp->want_height,
+		.DesktopScaleFactor = scale,
+		.DeviceScaleFactor = scale >= 180 ? 180 : scale >= 140 ? 140 : 100,
+	};
+	if (wanted)
+		rdp->size_wanted = false;
+	pthread_mutex_unlock(&rdp->lock);
+	if (wanted)
+		(void)rdp->disp->SendMonitorLayout(rdp->disp, 1, &layout);
+}
+
+static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
+{
+	pthread_mutex_lock(&rdp->lock);
+	input_event *events = rdp->queue;
+	const size_t count = rdp->queue_len;
+	rdp->queue = NULL;
+	rdp->queue_len = rdp->queue_cap = 0;
+	pthread_mutex_unlock(&rdp->lock);
+
+	bool ok = true;
+	for (size_t i = 0; ok && i < count; i++) {
+		const input_event *e = &events[i];
+		switch (e->type) {
+		case INPUT_MOUSE:
+			ok = freerdp_input_send_mouse_event(input, e->flags, e->a, e->b);
+			break;
+		case INPUT_MOUSE_EXTENDED:
+			ok = freerdp_input_send_extended_mouse_event(input, e->flags, e->a, e->b);
+			break;
+		case INPUT_KEY:
+			ok = freerdp_input_send_keyboard_event_ex(input, e->flags & 1, (e->flags & 2) != 0,
+			                                          e->a);
+			break;
+		case INPUT_UNICODE:
+			ok = freerdp_input_send_unicode_keyboard_event(input, e->flags, e->a);
+			break;
+		case INPUT_FOCUS:
+			ok = freerdp_input_send_focus_in_event(input, e->flags);
+			break;
+		}
+	}
+	// May hold typed passwords.
+	if (events)
+		memset_s(events, count * sizeof(*events), 0, count * sizeof(*events));
+	free(events);
+	send_size(rdp);
+	return ok;
+}
+
+static void run_session(fairlead_rdp *rdp, rdpContext *context)
+{
+	while (!freerdp_shall_disconnect_context(context)) {
+		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = { rdp->wake };
+		const DWORD count = freerdp_get_event_handles(context, &handles[1],
+		                                              MAXIMUM_WAIT_OBJECTS - 1);
+		if (count == 0)
+			break;
+		if (WaitForMultipleObjects(count + 1, handles, FALSE, INFINITE) == WAIT_FAILED)
+			break;
+		ResetEvent(rdp->wake); // before reading the queue, so nothing is missed
+		if (!send_queued(rdp, context->input) || !freerdp_check_event_handles(context))
+			break;
+	}
+}
+
+static void destroy(fairlead_rdp *rdp)
+{
+	wipe_free(&rdp->password, rdp->password_len);
+	free(rdp->host);
+	free(rdp->username);
+	free(rdp->domain);
+	free(rdp->folder);
+	free(rdp->folder_name);
+	if (rdp->queue)
+		memset_s(rdp->queue, rdp->queue_cap * sizeof(input_event), 0,
+		         rdp->queue_cap * sizeof(input_event));
+	free(rdp->queue);
+	if (rdp->wake)
+		CloseHandle(rdp->wake);
+	pthread_cond_destroy(&rdp->changed);
+	pthread_mutex_destroy(&rdp->lock);
+	free(rdp);
+}
+
+static void *connection_thread(void *argument)
+{
+	fairlead_rdp *rdp = argument;
+	pthread_setname_np("Fairlead RDP");
+	pthread_mutex_lock(&rdp->lock);
+	rdp->self = pthread_self();
+	rdp->running = true;
+	pthread_mutex_unlock(&rdp->lock);
+	report(rdp, FAIRLEAD_RDP_STATE_CONNECTING, FAIRLEAD_RDP_OK, "");
+
+	RDP_CLIENT_ENTRY_POINTS entry = {
+		.Size = sizeof(RDP_CLIENT_ENTRY_POINTS),
+		.Version = RDP_CLIENT_INTERFACE_VERSION,
+		.ContextSize = sizeof(context_t),
+		.ClientNew = client_new,
+	};
+	fairlead_rdp_error error = FAIRLEAD_RDP_ERROR_INTERNAL;
+	const char *message = NULL;
+	pthread_t watcher;
+	const bool watched = pthread_create(&watcher, NULL, watchdog, rdp) == 0;
+	rdpContext *context = watched ? freerdp_client_context_new(&entry) : NULL;
+	if (context) {
+		((context_t *)context)->owner = rdp;
+		pthread_mutex_lock(&rdp->lock);
+		rdp->context = context;
+		pthread_mutex_unlock(&rdp->lock);
+
+		const bool connected = freerdp_connect(context->instance);
+		if (connected) {
+			pthread_mutex_lock(&rdp->lock);
+			rdp->connected = true;
+			pthread_cond_signal(&rdp->changed);
+			pthread_mutex_unlock(&rdp->lock);
+			report(rdp, FAIRLEAD_RDP_STATE_CONNECTED, FAIRLEAD_RDP_OK, "");
+			run_session(rdp, context);
+		}
+		UINT32 code = freerdp_get_last_error(context);
+		if (connected && code == FREERDP_ERROR_SUCCESS) {
+			// Ended without a failure: the server's own reason, if it gave one.
+			const UINT32 reason = freerdp_error_info(context->instance);
+			if (reason != ERRINFO_SUCCESS)
+				code = MAKE_FREERDP_ERROR(ERRINFO, reason);
+			else if (freerdp_get_disconnect_ultimatum(context) != 0)
+				code = MAKE_FREERDP_ERROR(ERRINFO, ERRINFO_LOGOFF_BY_USER);
+		}
+		error = classify(rdp, code, connected);
+		message = detail(rdp, error, code);
+
+		pthread_mutex_lock(&rdp->lock);
+		rdp->connected = false; // no more input
+		pthread_mutex_unlock(&rdp->lock);
+		if (connected)
+			freerdp_disconnect(context->instance); // a failed connect has done this itself
+		(void)freerdp_settings_set_string(context->settings, FreeRDP_Password, NULL);
+		pthread_mutex_lock(&rdp->lock);
+		rdp->context = NULL;
+		pthread_mutex_unlock(&rdp->lock);
+		freerdp_client_context_free(context);
+	}
+	wipe_free(&rdp->password, rdp->password_len);
+
+	pthread_mutex_lock(&rdp->lock);
+	rdp->finished = true;
+	pthread_cond_signal(&rdp->changed);
+	pthread_mutex_unlock(&rdp->lock);
+	if (watched)
+		pthread_join(watcher, NULL);
+
+	report(rdp, FAIRLEAD_RDP_STATE_CLOSED, error,
+	       message ? message : fairlead_rdp_error_text(error));
+	if (rdp->free_on_exit)
+		destroy(rdp);
+	return NULL;
+}
+
+// MARK: Public functions
+
+// FreeRDP gives some names a special meaning: "/path" is a local socket, "|" an open file
+// descriptor, "vsock://" a virtual machine. Only names and addresses are let through.
+static bool host_is_plain(const char *host)
+{
+	static const char allowed[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	                              "-._:%";
+	const size_t len = strlen(host);
+	return len > 0 && len <= 255 && strspn(host, allowed) == len && host[0] != '-';
+}
+
+static bool copy_text(char **to, const char *from)
+{
+	*to = from ? strdup(from) : NULL;
+	return !from || *to;
+}
+
+fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
+                                  const fairlead_rdp_callbacks *callbacks, void *ctx,
+                                  fairlead_rdp_error *error)
+{
+	fairlead_rdp_error ignored;
+	if (!error)
+		error = &ignored;
+	*error = FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT;
+	if (!options || !callbacks || !options->host || !options->username)
+		return NULL;
+	if (options->share_folder && options->share_folder[0] != '/')
+		return NULL;
+
+	fairlead_rdp *rdp = calloc(1, sizeof(*rdp));
+	if (!rdp) {
+		*error = FAIRLEAD_RDP_ERROR_INTERNAL;
+		return NULL;
+	}
+	pthread_mutex_init(&rdp->lock, NULL);
+	pthread_cond_init(&rdp->changed, NULL);
+	rdp->callbacks = *callbacks;
+	rdp->ctx = ctx;
+	rdp->options = *options;
+
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, silence_logging);
+	rdp->wake = CreateEvent(NULL, TRUE, FALSE, NULL);
+
+	// "[::1]" is how people write IPv6 addresses next to a port
+	const char *host = options->host;
+	const size_t len = strlen(host);
+	if (len > 2 && host[0] == '[' && host[len - 1] == ']')
+		rdp->host = strndup(host + 1, len - 2);
+	else
+		rdp->host = strdup(host);
+
+	const char *folder_name = options->share_folder_name ? options->share_folder_name : "Mac";
+	if (!rdp->wake || !rdp->host || !copy_text(&rdp->username, options->username) ||
+	    !copy_text(&rdp->domain, options->domain) ||
+	    !copy_text(&rdp->folder, options->share_folder) ||
+	    !copy_text(&rdp->folder_name, folder_name)) {
+		*error = FAIRLEAD_RDP_ERROR_INTERNAL;
+		destroy(rdp);
+		return NULL;
+	}
+
+	fairlead_rdp_options *o = &rdp->options;
+	o->host = rdp->host;
+	o->username = rdp->username;
+	o->domain = rdp->domain;
+	o->share_folder = rdp->folder;
+	o->share_folder_name = rdp->folder_name;
+	if (o->port == 0)
+		o->port = 3389;
+	if (o->width == 0 || o->height == 0) {
+		o->width = 1280;
+		o->height = 800;
+	}
+	if (o->scale_percent == 0)
+		o->scale_percent = 100;
+	if (o->keyboard_layout == 0)
+		o->keyboard_layout = 0x409;
+	if (o->connect_timeout_ms == 0)
+		o->connect_timeout_ms = 30000;
+	if (!host_is_plain(rdp->host) || o->width < DISPLAY_CONTROL_MIN_MONITOR_WIDTH ||
+	    o->width > DISPLAY_CONTROL_MAX_MONITOR_WIDTH ||
+	    o->height < DISPLAY_CONTROL_MIN_MONITOR_HEIGHT ||
+	    o->height > DISPLAY_CONTROL_MAX_MONITOR_HEIGHT || o->scale_percent < 100 ||
+	    o->scale_percent > 500) {
+		destroy(rdp);
+		return NULL;
+	}
+	*error = FAIRLEAD_RDP_OK;
+	return rdp;
+}
+
+fairlead_rdp_error fairlead_rdp_connect(fairlead_rdp *rdp, const char *password,
+                                        size_t password_len)
+{
+	if (!rdp || (!password && password_len > 0) || password_len > 4096 ||
+	    (password_len > 0 && memchr(password, 0, password_len)))
+		return FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT;
+
+	pthread_mutex_lock(&rdp->lock);
+	const bool again = rdp->started;
+	rdp->started = true;
+	pthread_mutex_unlock(&rdp->lock);
+	if (again)
+		return FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT;
+
+	fairlead_rdp_error error = FAIRLEAD_RDP_ERROR_INTERNAL;
+	rdp->password_len = password_len + 1;
+	rdp->password = calloc(1, rdp->password_len);
+	if (rdp->password) {
+		if (password_len > 0)
+			memcpy(rdp->password, password, password_len);
+		rdp->password_len = password_len + 1;
+		rdp->deadline_ns = now_ns() + (uint64_t)rdp->options.connect_timeout_ms * 1000000;
+
+		pthread_attr_t attributes;
+		pthread_attr_init(&attributes);
+		pthread_attr_setstacksize(&attributes, 8 * 1024 * 1024);
+		if (pthread_create(&rdp->thread, &attributes, connection_thread, rdp) == 0)
+			error = FAIRLEAD_RDP_OK;
+		pthread_attr_destroy(&attributes);
+	}
+	if (error != FAIRLEAD_RDP_OK) {
+		wipe_free(&rdp->password, rdp->password_len);
+		pthread_mutex_lock(&rdp->lock);
+		rdp->started = false;
+		pthread_mutex_unlock(&rdp->lock);
+	}
+	return error;
+}
+
+void fairlead_rdp_disconnect(fairlead_rdp *rdp)
+{
+	if (!rdp)
+		return;
+	pthread_mutex_lock(&rdp->lock);
+	rdp->cancelled = true;
+	pthread_cond_signal(&rdp->changed);
+	pthread_mutex_unlock(&rdp->lock);
+}
+
+void fairlead_rdp_free(fairlead_rdp *rdp)
+{
+	if (!rdp)
+		return;
+	pthread_mutex_lock(&rdp->lock);
+	const bool started = rdp->started;
+	const bool inside_callback = rdp->running && pthread_equal(pthread_self(), rdp->self);
+	pthread_mutex_unlock(&rdp->lock);
+	if (!started) {
+		destroy(rdp);
+		return;
+	}
+	fairlead_rdp_disconnect(rdp);
+	if (inside_callback) {
+		memset(&rdp->callbacks, 0, sizeof(rdp->callbacks));
+		rdp->free_on_exit = true;
+		pthread_detach(pthread_self());
+		return;
+	}
+	pthread_join(rdp->thread, NULL);
+	destroy(rdp);
+}
+
+// MARK: Input
+
+static void enqueue(fairlead_rdp *rdp, input_event event)
+{
+	if (!rdp)
+		return;
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->connected && rdp->queue_len < MAX_QUEUED_INPUT) {
+		input_event *last = rdp->queue_len ? &rdp->queue[rdp->queue_len - 1] : NULL;
+		if (last && event.type == INPUT_MOUSE && event.flags == PTR_FLAGS_MOVE &&
+		    last->type == INPUT_MOUSE && last->flags == PTR_FLAGS_MOVE) {
+			*last = event; // only the newest position matters
+		} else {
+			if (rdp->queue_len == rdp->queue_cap) {
+				// Not realloc, which could leave typed keys behind in freed memory.
+				const size_t cap = rdp->queue_cap ? rdp->queue_cap * 2 : 32;
+				input_event *bigger = calloc(cap, sizeof(*bigger));
+				if (bigger) {
+					const size_t old = rdp->queue_len * sizeof(*bigger);
+					if (old > 0) {
+						memcpy(bigger, rdp->queue, old);
+						memset_s(rdp->queue, old, 0, old);
+					}
+					free(rdp->queue);
+					rdp->queue = bigger;
+					rdp->queue_cap = cap;
+				}
+			}
+			if (rdp->queue_len < rdp->queue_cap)
+				rdp->queue[rdp->queue_len++] = event;
+		}
+		SetEvent(rdp->wake);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+}
+
+static uint16_t clamp16(uint32_t value)
+{
+	return value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
+}
+
+void fairlead_rdp_mouse_move(fairlead_rdp *rdp, uint32_t x, uint32_t y)
+{
+	enqueue(rdp, (input_event){ INPUT_MOUSE, PTR_FLAGS_MOVE, clamp16(x), clamp16(y) });
+}
+
+void fairlead_rdp_mouse_button(fairlead_rdp *rdp, fairlead_rdp_button button, bool down,
+                               uint32_t x, uint32_t y)
+{
+	input_event event = { INPUT_MOUSE, down ? PTR_FLAGS_DOWN : 0, clamp16(x), clamp16(y) };
+	switch (button) {
+	case FAIRLEAD_RDP_BUTTON_LEFT:
+		event.flags |= PTR_FLAGS_BUTTON1;
+		break;
+	case FAIRLEAD_RDP_BUTTON_RIGHT:
+		event.flags |= PTR_FLAGS_BUTTON2;
+		break;
+	case FAIRLEAD_RDP_BUTTON_MIDDLE:
+		event.flags |= PTR_FLAGS_BUTTON3;
+		break;
+	case FAIRLEAD_RDP_BUTTON_BACK:
+	case FAIRLEAD_RDP_BUTTON_FORWARD:
+		event.type = INPUT_MOUSE_EXTENDED;
+		event.flags = (down ? PTR_XFLAGS_DOWN : 0) |
+		              (button == FAIRLEAD_RDP_BUTTON_BACK ? PTR_XFLAGS_BUTTON1
+		                                                  : PTR_XFLAGS_BUTTON2);
+		break;
+	default:
+		return;
+	}
+	enqueue(rdp, event);
+}
+
+static void scroll_axis(fairlead_rdp *rdp, uint16_t axis, int32_t delta)
+{
+	delta = MAX(MIN(delta, 120 * 20), -120 * 20);
+	while (delta != 0) {
+		const int32_t step = MAX(MIN(delta, 255), -255);
+		delta -= step;
+		// The low 9 bits are the amount in two's complement; bit 8 is the sign.
+		const uint16_t amount = (uint16_t)((uint32_t)step & 0x1FF);
+		enqueue(rdp, (input_event){ INPUT_MOUSE, axis | amount, 0, 0 });
+	}
+}
+
+void fairlead_rdp_scroll(fairlead_rdp *rdp, int32_t vertical, int32_t horizontal)
+{
+	scroll_axis(rdp, PTR_FLAGS_WHEEL, vertical);
+	scroll_axis(rdp, PTR_FLAGS_HWHEEL, horizontal);
+}
+
+void fairlead_rdp_key(fairlead_rdp *rdp, uint16_t scancode, bool down, bool repeat)
+{
+	if (scancode != 0)
+		enqueue(rdp, (input_event){ INPUT_KEY, (down ? 1 : 0) | (repeat ? 2 : 0), scancode, 0 });
+}
+
+void fairlead_rdp_unicode(fairlead_rdp *rdp, uint16_t utf16_unit, bool down)
+{
+	enqueue(rdp, (input_event){ INPUT_UNICODE, down ? 0 : KBD_FLAGS_RELEASE, utf16_unit, 0 });
+}
+
+void fairlead_rdp_focus(fairlead_rdp *rdp, bool caps_lock, bool num_lock)
+{
+	const uint16_t locks = (caps_lock ? KBD_SYNC_CAPS_LOCK : 0) | (num_lock ? KBD_SYNC_NUM_LOCK : 0);
+	enqueue(rdp, (input_event){ INPUT_FOCUS, locks, 0, 0 });
+}
+
+uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code)
+{
+	const DWORD key = GetVirtualKeyCodeFromKeycode(mac_key_code, WINPR_KEYCODE_TYPE_APPLE);
+	const DWORD code = GetVirtualScanCodeFromVirtualKeyCode(key, WINPR_KBD_TYPE_IBM_ENHANCED);
+	return (uint16_t)(code & 0x1FF);
+}
+
+void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t height,
+                               uint32_t scale_percent)
+{
+	if (!rdp)
+		return;
+	width = MAX(MIN(width, DISPLAY_CONTROL_MAX_MONITOR_WIDTH), DISPLAY_CONTROL_MIN_MONITOR_WIDTH);
+	height =
+	    MAX(MIN(height, DISPLAY_CONTROL_MAX_MONITOR_HEIGHT), DISPLAY_CONTROL_MIN_MONITOR_HEIGHT);
+	pthread_mutex_lock(&rdp->lock);
+	rdp->want_width = width & ~1u; // the protocol wants an even width
+	rdp->want_height = height;
+	rdp->want_scale = scale_percent == 0 ? 100 : MAX(MIN(scale_percent, 500), 100);
+	rdp->size_wanted = true;
+	SetEvent(rdp->wake);
+	pthread_mutex_unlock(&rdp->lock);
+}

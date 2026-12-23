@@ -31,6 +31,7 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.hostKeyRequest }, set: { _ in })) {
             HostKeyDialog(session: $0)
         }
+        .sheet(item: Binding(get: { model.certificateRequest }, set: { _ in })) { CertificateDialog(session: $0) }
         .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(
             get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }), presenting: model.deleting) { _ in
             Button("Delete", role: .destructive) { model.confirmDelete() }

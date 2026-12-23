@@ -1,0 +1,246 @@
+import Foundation
+import FairleadRDP
+
+/// Everything one RDP connection needs. All sharing is off unless asked for.
+public struct RDPOptions: Sendable {
+    public var host: String, port: UInt16
+    public var username = "", domain = ""
+    public var width: UInt32 = 1280, height: UInt32 = 800, scalePercent: UInt32 = 100
+    public var keyboardLayout: UInt32 = 0
+    /// Security exceptions, per connection.
+    public var allowWithoutNLA = false, allowTLS10 = false
+    public var playsSound = false, sharesPrinters = false, sharesSmartCards = false
+
+    public init(host: String, port: UInt16) { self.host = host; self.port = port }
+}
+
+/// Why a connection ended.
+public struct RDPProblem: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable { case cancelled, certificateRefused, signIn, lost, endedByServer, other }
+    public let kind: Kind, message: String
+}
+
+public enum RDPCursor: @unchecked Sendable {
+    case standard, hidden
+    /// Straight BGRA pixels.
+    case image(pixels: Data, width: Int, height: Int, hotspotX: Int, hotspotY: Int)
+}
+
+/// A server's certificate, before anything else is trusted or sent.
+public struct RDPCertificateQuestion: Sendable {
+    public let host: String, port: UInt16
+    public let der: Data
+    public let flags: UInt32
+}
+
+/// What happens in a connection. Called on the connection's own thread.
+public struct RDPEvents: Sendable {
+    /// Must return `true` to accept the certificate, for this connection only.
+    public var certificate: @Sendable (RDPCertificateQuestion) async -> Bool
+    public var signingIn: @Sendable () -> Void
+    public var connected: @Sendable () -> Void
+    /// Always the last event, exactly once.
+    public var closed: @Sendable (RDPProblem) -> Void
+    /// The picture changed; read it from `RDPConnection.picture`.
+    public var pictureChanged: @Sendable () -> Void
+    public var cursor: @Sendable (RDPCursor) -> Void
+
+    public init(certificate: @escaping @Sendable (RDPCertificateQuestion) async -> Bool, signingIn: @escaping @Sendable () -> Void,
+                connected: @escaping @Sendable () -> Void, closed: @escaping @Sendable (RDPProblem) -> Void,
+                pictureChanged: @escaping @Sendable () -> Void, cursor: @escaping @Sendable (RDPCursor) -> Void) {
+        self.certificate = certificate; self.signingIn = signingIn; self.connected = connected
+        self.closed = closed; self.pictureChanged = pictureChanged; self.cursor = cursor
+    }
+}
+
+/// A copy of the remote desktop that the screen can read while the connection writes.
+public final class RDPPicture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pixels: UnsafeMutableRawPointer?
+    private var width = 0, height = 0
+    /// What changed since the screen last looked, or `nil`.
+    private var dirty: (x: Int, y: Int, right: Int, bottom: Int)?
+
+    deinit { free(pixels) }
+
+    /// Returns whether the screen has to be told; not if it hasn't looked since the last time.
+    fileprivate func update(_ f: fairlead_rdp_frame) -> Bool {
+        lock.withLock {
+            let w = Int(f.width), h = Int(f.height)
+            var area = (x: Int(f.dirty_x), y: Int(f.dirty_y), right: Int(f.dirty_x + f.dirty_width), bottom: Int(f.dirty_y + f.dirty_height))
+            if w != width || h != height || pixels == nil {
+                free(pixels)
+                pixels = calloc(h, w * 4)
+                (width, height) = pixels == nil ? (0, 0) : (w, h)
+                area = (0, 0, w, h)
+                dirty = nil
+            }
+            guard let pixels, let source = f.pixels, area.right <= w, area.bottom <= h, area.x < area.right else { return false }
+            for y in area.y..<area.bottom {
+                memcpy(pixels + (y * w + area.x) * 4, source + y * Int(f.stride) + area.x * 4, (area.right - area.x) * 4)
+            }
+            let wasClean = dirty == nil
+            dirty = dirty.map { (min($0.x, area.x), min($0.y, area.y), max($0.right, area.right), max($0.bottom, area.bottom)) } ?? area
+            return wasClean
+        }
+    }
+
+    /// Gives the changed area to `body` and marks it as seen.
+    public func takeChanges(_ body: (_ size: (width: Int, height: Int), _ area: (x: Int, y: Int, width: Int, height: Int), _ start: UnsafeRawPointer, _ stride: Int) -> Void) {
+        lock.withLock {
+            guard let area = dirty, let pixels else { return }
+            dirty = nil
+            body((width, height), (area.x, area.y, area.right - area.x, area.bottom - area.y), pixels + (area.y * width + area.x) * 4, width * 4)
+        }
+    }
+
+    public func markAllChanged() { lock.withLock { if pixels != nil { dirty = (0, 0, width, height) } } }
+    public var size: (width: Int, height: Int) { lock.withLock { (width, height) } }
+}
+
+/// One attempt to connect to a remote desktop, through the C wrapper.
+public final class RDPConnection: @unchecked Sendable {
+    public let picture = RDPPicture()
+    private let events: RDPEvents
+    private var rdp: OpaquePointer?
+    /// Answers a certificate question that is still open when the user disconnects.
+    private let gate = Gate()
+
+    public init(_ options: RDPOptions, events: RDPEvents) throws(RDPProblem) {
+        self.events = events
+        var callbacks = fairlead_rdp_callbacks()
+        // `self` outlives the C object: deinit waits until no callback can run any more.
+        callbacks.decide = { context, host, port, der, length, flags in
+            guard let context, let host, let der, length > 0 else { return Int32(FAIRLEAD_RDP_CERT_REFUSE) }
+            let question = RDPCertificateQuestion(host: String(cString: host), port: port, der: Data(bytes: der, count: length), flags: flags)
+            let accepted = RDPConnection.from(context).ask(question)
+            return Int32(accepted ? FAIRLEAD_RDP_CERT_ACCEPT_ONCE : FAIRLEAD_RDP_CERT_REFUSE)
+        }
+        callbacks.state = { context, state, error, message in
+            guard let context else { return }
+            let events = RDPConnection.from(context).events
+            switch state {
+            case FAIRLEAD_RDP_STATE_AUTHENTICATING: events.signingIn()
+            case FAIRLEAD_RDP_STATE_CONNECTED: events.connected()
+            case FAIRLEAD_RDP_STATE_CLOSED: events.closed(RDPProblem(error, message.map { String(cString: $0) } ?? ""))
+            default: break
+            }
+        }
+        callbacks.frame = { context, frame in
+            guard let context, let frame else { return }
+            let me = RDPConnection.from(context)
+            if me.picture.update(frame.pointee) { me.events.pictureChanged() }
+        }
+        callbacks.cursor = { context, cursor in
+            guard let context, let c = cursor?.pointee else { return }
+            let events = RDPConnection.from(context).events
+            switch c.kind {
+            case FAIRLEAD_RDP_CURSOR_HIDDEN: events.cursor(.hidden)
+            case FAIRLEAD_RDP_CURSOR_IMAGE where c.pixels != nil:
+                events.cursor(.image(pixels: Data(bytes: c.pixels, count: Int(c.width * c.height * 4)), width: Int(c.width), height: Int(c.height),
+                                     hotspotX: Int(c.hotspot_x), hotspotY: Int(c.hotspot_y)))
+            default: events.cursor(.standard)
+            }
+        }
+
+        var error = FAIRLEAD_RDP_OK
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        rdp = options.host.withCString { host in
+            options.username.withCString { username in
+                options.domain.withCString { domain in
+                    var o = fairlead_rdp_options()
+                    o.host = host; o.port = options.port; o.username = username
+                    o.domain = options.domain.isEmpty ? nil : domain
+                    o.width = options.width; o.height = options.height; o.scale_percent = options.scalePercent
+                    o.keyboard_layout = options.keyboardLayout
+                    o.allow_no_nla = options.allowWithoutNLA; o.allow_tls10 = options.allowTLS10
+                    o.play_audio = options.playsSound; o.share_printers = options.sharesPrinters; o.share_smartcards = options.sharesSmartCards
+                    return fairlead_rdp_create(&o, &callbacks, context, &error)
+                }
+            }
+        }
+        if rdp == nil { throw RDPProblem(error, "") }
+    }
+
+    deinit {
+        gate.refuse()
+        // Waits for the connection's thread, so nothing calls back into a dead object.
+        fairlead_rdp_free(rdp)
+    }
+
+    private static func from(_ context: UnsafeMutableRawPointer) -> RDPConnection { Unmanaged<RDPConnection>.fromOpaque(context).takeUnretainedValue() }
+
+    public func connect(password: String) throws(RDPProblem) {
+        var bytes = Array(password.utf8)
+        defer { bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
+        let error = bytes.withUnsafeBytes { raw in fairlead_rdp_connect(rdp, raw.bindMemory(to: CChar.self).baseAddress, raw.count) }
+        if error != FAIRLEAD_RDP_OK { throw RDPProblem(error, "") }
+    }
+
+    /// Returns at once; `closed` follows.
+    public func disconnect() {
+        gate.refuse()
+        fairlead_rdp_disconnect(rdp)
+    }
+
+    /// Blocks the connection's thread until there is an answer.
+    private func ask(_ question: RDPCertificateQuestion) -> Bool {
+        let events = events, gate = gate
+        guard gate.open() else { return false }
+        Task { gate.answer(await events.certificate(question)) }
+        return gate.wait()
+    }
+
+    private final class Gate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var result: Bool?, refused = false
+
+        func open() -> Bool { condition.withLock { result = nil; return !refused } }
+        func answer(_ yes: Bool) { condition.withLock { if result == nil { result = yes }; condition.broadcast() } }
+        func refuse() { condition.withLock { refused = true; condition.broadcast() } }
+        func wait() -> Bool {
+            condition.withLock {
+                while result == nil, !refused { condition.wait() }
+                return !refused && result == true
+            }
+        }
+    }
+
+    // MARK: Input
+
+    public enum Button: Sendable { case left, right, middle, back, forward }
+
+    public func move(_ x: UInt32, _ y: UInt32) { fairlead_rdp_mouse_move(rdp, x, y) }
+    public func button(_ button: Button, down: Bool, _ x: UInt32, _ y: UInt32) {
+        let code = switch button {
+        case .left: FAIRLEAD_RDP_BUTTON_LEFT
+        case .right: FAIRLEAD_RDP_BUTTON_RIGHT
+        case .middle: FAIRLEAD_RDP_BUTTON_MIDDLE
+        case .back: FAIRLEAD_RDP_BUTTON_BACK
+        case .forward: FAIRLEAD_RDP_BUTTON_FORWARD
+        }
+        fairlead_rdp_mouse_button(rdp, code, down, x, y)
+    }
+    public func scroll(vertical: Int32, horizontal: Int32) { fairlead_rdp_scroll(rdp, vertical, horizontal) }
+    public func key(_ scancode: UInt16, down: Bool, isRepeat: Bool = false) { if scancode != 0 { fairlead_rdp_key(rdp, scancode, down, isRepeat) } }
+    public func type(_ text: String) {
+        for unit in text.utf16 { fairlead_rdp_unicode(rdp, unit, true); fairlead_rdp_unicode(rdp, unit, false) }
+    }
+    public func focus(capsLock: Bool) { fairlead_rdp_focus(rdp, capsLock, true) }
+    public func requestSize(width: UInt32, height: UInt32, scalePercent: UInt32) { fairlead_rdp_request_size(rdp, width, height, scalePercent) }
+    public static func scancode(forMacKey key: UInt16) -> UInt16 { fairlead_rdp_scancode_for_mac_key(key) }
+}
+
+extension RDPProblem: Error {
+    init(_ error: fairlead_rdp_error, _ message: String) {
+        kind = switch error {
+        case FAIRLEAD_RDP_ERROR_CANCELLED: .cancelled
+        case FAIRLEAD_RDP_ERROR_CERTIFICATE_REFUSED: .certificateRefused
+        case FAIRLEAD_RDP_ERROR_LOGIN: .signIn
+        case FAIRLEAD_RDP_ERROR_CONNECTION_LOST: .lost
+        case FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER, FAIRLEAD_RDP_OK: .endedByServer
+        default: .other
+        }
+        self.message = message.isEmpty ? String(cString: fairlead_rdp_error_text(error)) : message
+    }
+}
