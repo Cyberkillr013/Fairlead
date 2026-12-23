@@ -261,8 +261,31 @@ enum DebugSnapshot {
         await wait("a changed certificate is blocked on reconnect") { if case .changedCertificate = session.phase { true } else { false } }
         await shot("rdp-changed")
         session.dismissCertificate()
-        server("quit")
         model.closeSession(id)
+        server("cert 1")
+        if let hop = environment["SNAPSHOT_HOP_PORT"].flatMap(UInt16.init) {
+            var jump = Item(new: .ssh, name: "jump", host: "127.0.0.1", own: [.username: "tester"])
+            jump.port = hop
+            guard let jumpID = try? model.library.save(jump) else { return print("FAILED: save jump") }
+            model.attempt("") { try model.library.set(.tunnel, to: jumpID, for: id) }
+            model.connect(id)
+            guard let tunnelled = model.rdp[id], let guide = tunnelled.guide else { return print("FAILED: no way through the jump server") }
+            await wait("the server on the way is asked about first") { if case .unknown = guide.keyState { true } else { false } }
+            await shot("rdp-tunnel-key")
+            if case .unknown(let key) = guide.keyState { guide.trust(key, remember: true) }
+            await wait("its own password is asked for") { guide.question != nil }
+            await shot("rdp-tunnel-password")
+            guide.reply("Fake-Passw0rd", save: false)
+            await wait("then the desktop's password") { tunnelled.phase == .needsPassword(wrong: false) }
+            tunnelled.signIn(username: tunnelled.options.username, password: password, save: false)
+            await wait("the desktop's certificate is judged for the real address") { tunnelled.phase == .connected }
+            await shot("rdp-tunnel-connected")
+            print("SERVER-HOP: quit"); fflush(stdout)
+            await wait("ends when the server on the way goes away") { if case .connected = tunnelled.phase { false } else { true } }
+            print("phase: \(tunnelled.phase)")
+            model.closeSession(id)
+        }
+        server("quit")
     }
 
     private static func capture(to url: URL) {
