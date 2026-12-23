@@ -2,8 +2,8 @@
 
 A native macOS remote connection manager for RDP and SSH, with an mRemoteNG-style workflow.
 
-**Status: milestone 2 of 9.** Connections and folders can be added, edited, moved, searched and saved,
-with passwords in the Keychain. Nothing connects to a server yet: sessions are demos.
+**Status: milestone 3 of 9.** Connections and folders can be added, edited, moved, searched and saved,
+with passwords in the Keychain and automatic backups. Nothing connects to a server yet: sessions are demos.
 
 ## Build
 
@@ -24,7 +24,8 @@ Needs an Apple silicon Mac with macOS 26 or later and Apple's Command Line Tools
 ## Where your data is
 
 - Connections: `~/Library/Application Support/Fairlead/connections.json`, readable only by you. It never contains passwords.
-- Passwords: the login keychain, one entry per item.
+- Backups: a `Backups` folder next to it, or one you choose. No passwords in there either.
+- Passwords: the login keychain, one entry per item. A deleted item's entry goes when no backup needs it any more.
 
 ## Rules
 

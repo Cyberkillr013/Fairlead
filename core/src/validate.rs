@@ -12,9 +12,7 @@ const MAX_DEPTH: usize = 32;
 pub(crate) fn host_ok(host: &str) -> bool {
     host.len() <= 253
         && host.starts_with(|c: char| c.is_ascii_alphanumeric() || c == ':')
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'))
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'))
         && host.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
@@ -32,43 +30,26 @@ fn value_ok(field: Field, value: &str) -> bool {
         Field::Resolution => {
             value == "fit"
                 || value.split_once('x').is_some_and(|(w, h)| {
-                    [w, h].iter().all(|n| {
-                        n.bytes().all(|b| b.is_ascii_digit())
-                            && n.parse().is_ok_and(|n: u32| (200..=8192).contains(&n))
-                    })
+                    [w, h].iter().all(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse().is_ok_and(|n: u32| (200..=8192).contains(&n)))
                 })
         }
     }
 }
 
 fn item(i: &Item) -> Result<(), CoreError> {
-    let label = || {
-        i.name
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(60)
-            .collect::<String>()
-    };
-    if i.id.is_empty()
-        || i.id.len() > 64
-        || !i.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    let label = || i.name.chars().filter(|c| !c.is_control()).take(60).collect::<String>();
+    if i.id.is_empty() || i.id.len() > 64 || !i.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(CoreError::invalid("An item has an invalid identifier."));
     }
     if i.name.trim().is_empty() {
         return Err(CoreError::invalid("Enter a name."));
     }
     if i.name.chars().count() > 200 || i.name.chars().any(char::is_control) {
-        return Err(CoreError::invalid(
-            "The name is too long or contains invalid characters.",
-        ));
+        return Err(CoreError::invalid("The name is too long or contains invalid characters."));
     }
     if i.kind != ItemKind::Folder {
         if !host_ok(&i.host) {
-            return Err(CoreError::invalid(format!(
-                "Enter a valid host name or address for {}.",
-                label()
-            )));
+            return Err(CoreError::invalid(format!("Enter a valid host name or address for {}.", label())));
         }
         if i.port == 0 {
             return Err(CoreError::invalid("Enter a port from 1 to 65535."));
@@ -76,10 +57,7 @@ fn item(i: &Item) -> Result<(), CoreError> {
     }
     for (field, value) in &i.own {
         if !value_ok(*field, value) {
-            return Err(CoreError::invalid(format!(
-                "{} has an invalid {field:?} setting.",
-                label()
-            )));
+            return Err(CoreError::invalid(format!("{} has an invalid {field:?} setting.", label())));
         }
     }
     Ok(())
@@ -100,9 +78,7 @@ pub(crate) fn tree(items: &[Item]) -> Result<(), CoreError> {
         let mut seen = HashSet::from([i.id.as_str()]);
         let mut next = i.parent.as_deref();
         while let Some(id) = next {
-            let parent = parents
-                .get(id)
-                .ok_or_else(|| CoreError::invalid("An item is in a folder that doesn't exist."))?;
+            let parent = parents.get(id).ok_or_else(|| CoreError::invalid("An item is in a folder that doesn't exist."))?;
             if parent.kind != ItemKind::Folder {
                 return Err(CoreError::invalid("Items can only be placed in folders."));
             }

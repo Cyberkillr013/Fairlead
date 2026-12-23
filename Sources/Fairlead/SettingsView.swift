@@ -1,6 +1,18 @@
 import SwiftUI
 
 struct SettingsView: View {
+    let model: AppModel?
+
+    var body: some View {
+        TabView {
+            Tab("Appearance", systemImage: "paintbrush") { AppearanceSettingsView() }
+            if let model { Tab("Backup", systemImage: "clock.arrow.circlepath") { BackupSettingsView(model: model) } }
+        }
+        .frame(width: 500, height: 430)
+    }
+}
+
+struct AppearanceSettingsView: View {
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(GlassTint.key) private var tint = GlassTint.standard
 
@@ -13,11 +25,9 @@ struct SettingsView: View {
             }
             Slider(value: $tint, in: 0...0.9) {
                 Text("Window tint")
+                Text("More tint makes text easier to read over a busy desktop.")
             } minimumValueLabel: { Text("Clear") } maximumValueLabel: { Text("Tinted") }
-            Text("More tint makes text easier to read over a busy desktop.")
-                .font(.callout).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 210)
     }
 }

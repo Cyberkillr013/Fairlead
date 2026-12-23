@@ -12,6 +12,7 @@ enum DebugSnapshot {
         func password(for id: String) throws -> String? { nil }
         func setPassword(_ password: String, for id: String) throws {}
         func deletePassword(for id: String) throws {}
+        func storedIDs() throws -> Set<String> { [] }
     }
 
     static let file = FileManager.default.temporaryDirectory.appending(path: "fairlead-snapshot-\(UUID())/connections.json").path
@@ -41,6 +42,11 @@ enum DebugSnapshot {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         await shot("edit-dark")
         model.editing = nil
+        model.attempt("") { try model.library.backUpNow() }
+        model.confirmDeleteForSnapshot(ids["Linux servers"]!)
+        model.showsBackups = true
+        await shot("backups-dark")
+        model.showsBackups = false
         model.selection = ids["legacy-hmi"]
         await shot("dark")
         try? FileManager.default.removeItem(at: URL(filePath: file).deletingLastPathComponent())

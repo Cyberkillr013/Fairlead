@@ -26,7 +26,9 @@ final class Launch {
 
     func open() {
         do {
-            model = AppModel(library: try Library(path: Self.file, vault: Self.vault))
+            let library = try Library(path: Self.file, vault: Self.vault)
+            try? library.removeUnusedPasswords()
+            model = AppModel(library: library)
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -37,7 +39,11 @@ final class Launch {
         do {
             let moved = try setAside(path: Self.file)
             open()
-            model?.notice = Notice(title: "The damaged file was kept", text: "It is now named \(URL(filePath: moved).lastPathComponent), in the same folder.")
+            if (try? model?.library.backups().isEmpty) == false {
+                model?.showsBackups = true
+            } else {
+                model?.notice = Notice(title: "The damaged file was kept", text: "It is now named \(URL(filePath: moved).lastPathComponent), in the same folder.")
+            }
         } catch { problem = userMessage(error) }
     }
 }
@@ -61,10 +67,12 @@ final class AppModel {
     var editing: Item?
     var deleting: Item?
     var notice: Notice?
+    var showsBackups = false
     private var quick: [String: Item] = [:]
 
     init(library: Library) {
         self.library = library
+        applyBackupSettings()
         selection = library.items.first?.id
     }
 
@@ -120,9 +128,55 @@ final class AppModel {
     func confirmDelete() {
         guard let item = deleting else { return }
         deleting = nil
-        attempt("Some of this couldn't be deleted") { try library.delete(item.id) }
+        attempt("Couldn't finish deleting") { try library.delete(item.id) }
+        treeChanged(fallback: item.parent)
+    }
+
+    #if DEBUG
+    func confirmDeleteForSnapshot(_ id: String) { deleting = library[id]; confirmDelete() }
+    #endif
+
+    private func treeChanged(fallback: String? = nil) {
         for id in layout.openTabs where sessionItem(id) == nil { layout.close(id) }
-        if selectedItem == nil { selection = library.items.first { $0.id == item.parent }?.id }
+        if selectedItem == nil { selection = fallback.flatMap { library[$0]?.id } ?? library.items.first?.id }
+        reportBackupProblem()
+    }
+
+    // MARK: Backups
+
+    @discardableResult
+    func applyBackupSettings() -> Bool {
+        attempt("Couldn't use these backup settings") { try library.setBackupPolicy(BackupSettings.policy) }
+    }
+
+    func backUpNow() {
+        if attempt("Couldn't back up", { try library.backUpNow() }) {
+            notice = Notice(title: "Backed up", text: "This backup is kept until you delete it.")
+        }
+    }
+
+    func restore(_ name: String) -> Bool {
+        defer { treeChanged() }
+        return attempt("Nothing was restored") { try library.restore(name) }
+    }
+
+    /// Checks every few minutes, so a Mac that sleeps a lot still gets its backups.
+    func runBackupSchedule() async {
+        while !Task.isCancelled {
+            if BackupSettings.policy.automatic {
+                do { try await library.backUpIfDue(every: BackupSettings.interval) } catch { reportBackupProblem(userMessage(error)) }
+            }
+            try? await Task.sleep(for: .seconds(300))
+        }
+    }
+
+    private var reportedBackupProblem = false
+
+    /// Says once per launch that backups are failing, not on every edit.
+    private func reportBackupProblem(_ text: String? = nil) {
+        guard let text = text ?? library.takeBackupProblem(), !reportedBackupProblem else { return }
+        reportedBackupProblem = true
+        notice = Notice(title: "Automatic backup failed", text: "\(text) Your changes are saved. Check the backup folder in Settings.")
     }
 
     func count(inside item: Item) -> Int { library.items.count { $0.id != item.id && library.isInside($0.id, item.id) } }

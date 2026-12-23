@@ -11,9 +11,7 @@ pub enum ItemKind {
 }
 
 /// Settings that a connection can inherit from its folders.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, uniffi::Enum,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, uniffi::Enum)]
 #[serde(rename_all = "lowercase")]
 pub enum Field {
     Username,
@@ -28,13 +26,7 @@ pub const PASSWORD_SAVED: &str = "saved";
 pub const PASSWORD_ASK: &str = "ask";
 
 impl Field {
-    pub const ALL: [Field; 5] = [
-        Field::Username,
-        Field::Domain,
-        Field::Password,
-        Field::Clipboard,
-        Field::Resolution,
-    ];
+    pub const ALL: [Field; 5] = [Field::Username, Field::Domain, Field::Password, Field::Clipboard, Field::Resolution];
 
     pub fn app_default(self) -> &'static str {
         match self {
@@ -116,25 +108,15 @@ fn chain<'a>(items: &'a [Item], id: &str) -> Vec<&'a Item> {
 pub(crate) fn resolve(items: &[Item], id: &str, field: Field) -> Resolved {
     for item in chain(items, id) {
         if let Some(value) = item.own.get(&field) {
-            return Resolved {
-                value: value.clone(),
-                source_id: Some(item.id.clone()),
-            };
+            return Resolved { value: value.clone(), source_id: Some(item.id.clone()) };
         }
     }
-    Resolved {
-        value: field.app_default().into(),
-        source_id: None,
-    }
+    Resolved { value: field.app_default().into(), source_id: None }
 }
 
 /// The item and everything below it.
 pub(crate) fn subtree(items: &[Item], id: &str) -> Vec<String> {
-    items
-        .iter()
-        .filter(|i| chain(items, &i.id).iter().any(|a| a.id == id))
-        .map(|i| i.id.clone())
-        .collect()
+    items.iter().filter(|i| chain(items, &i.id).iter().any(|a| a.id == id)).map(|i| i.id.clone()).collect()
 }
 
 /// Connections matching a search, plus the folders that lead to them.
@@ -145,9 +127,7 @@ pub(crate) fn visible(items: &[Item], query: &str, favorites_only: bool) -> Vec<
     }
     let mut ids = HashSet::new();
     for item in items.iter().filter(|i| i.kind != ItemKind::Folder) {
-        let hit = needle.is_empty()
-            || item.name.to_lowercase().contains(&needle)
-            || item.host.to_lowercase().contains(&needle);
+        let hit = needle.is_empty() || item.name.to_lowercase().contains(&needle) || item.host.to_lowercase().contains(&needle);
         if hit && (item.favorite || !favorites_only) {
             ids.extend(chain(items, &item.id).iter().map(|i| i.id.clone()));
         }

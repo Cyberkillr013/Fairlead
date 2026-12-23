@@ -25,6 +25,7 @@ struct MainView: View {
         .ignoresSafeArea()
         .tint(.accentTeal)
         .sheet(item: $model.editing) { Editor($0) }
+        .sheet(isPresented: $model.showsBackups) { BackupsView() }
         .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(
             get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }), presenting: model.deleting) { _ in
             Button("Delete", role: .destructive) { model.confirmDelete() }
@@ -32,10 +33,10 @@ struct MainView: View {
         } message: { item in
             let inside = model.count(inside: item)
             Text((inside > 0 ? "This also deletes the \(inside == 1 ? "item" : "\(inside) items") inside it. " : "")
-                 + "Saved passwords are removed from the Keychain. You can't undo this.")
+                 + "You can get it back from a backup. Saved passwords stay in the Keychain until the last backup that includes them is gone.")
         }
         .alert(model.notice?.title ?? "", isPresented: Binding(
-            get: { model.notice != nil && model.editing == nil }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { _ in
+            get: { model.notice != nil && model.editing == nil && !model.showsBackups }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { _ in
             Button("OK") {}
         } message: { Text($0.text) }
     }

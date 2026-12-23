@@ -7,6 +7,8 @@ public protocol PasswordVault: Sendable {
     func setPassword(_ password: String, for id: String) throws
     /// Succeeds if there was nothing to delete.
     func deletePassword(for id: String) throws
+    /// The ids that have a password, without reading any password.
+    func storedIDs() throws -> Set<String>
 }
 
 public struct KeychainError: Error, Equatable {
@@ -57,6 +59,16 @@ public struct KeychainVault: PasswordVault {
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+
+    public func storedIDs() throws -> Set<String> {
+        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service,
+                                      kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let entries = result as? [[CFString: Any]] else { throw KeychainError(status: status) }
+        return Set(entries.compactMap { $0[kSecAttrAccount] as? String })
     }
 
     public func deletePassword(for id: String) throws {

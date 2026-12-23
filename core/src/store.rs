@@ -1,12 +1,14 @@
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::backup::{self, BackupPolicy};
 use crate::model::{self, Field, Item, ItemKind, PASSWORD_ASK, PASSWORD_SAVED, Resolved};
 use crate::validate;
 
@@ -30,24 +32,39 @@ pub enum CoreError {
 
 impl CoreError {
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
-        Self::Invalid {
-            message: message.into(),
-        }
+        Self::Invalid { message: message.into() }
     }
 }
 
 impl From<std::io::Error> for CoreError {
     fn from(e: std::io::Error) -> Self {
-        Self::Io {
-            message: e.to_string(),
-        }
+        Self::Io { message: e.to_string() }
+    }
+}
+
+/// Everything in the connection file.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct State {
+    pub items: Vec<Item>,
+    /// Ids that no longer use their Keychain password. The entry is removed
+    /// once no backup needs it either.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired: BTreeSet<String>,
+}
+
+impl State {
+    pub(crate) fn saved_passwords(&self) -> BTreeSet<String> {
+        let saved = |i: &&Item| i.own.get(&Field::Password).is_some_and(|p| p == PASSWORD_SAVED);
+        self.items.iter().filter(saved).map(|i| i.id.clone()).collect()
     }
 }
 
 #[derive(Serialize)]
 struct FileOut<'a> {
     format: u32,
-    items: &'a [Item],
+    #[serde(flatten)]
+    state: &'a State,
 }
 
 #[derive(Deserialize)]
@@ -56,14 +73,23 @@ struct FileIn {
     #[allow(dead_code)]
     format: u32,
     items: Vec<Item>,
+    #[serde(default)]
+    retired: BTreeSet<String>,
+}
+
+pub(crate) struct Inner {
+    pub state: State,
+    pub policy: BackupPolicy,
+    /// Why the last automatic backup failed, until someone asks.
+    pub problem: Option<String>,
 }
 
 /// The connection tree and the file it lives in. Every change is checked and
 /// written to disk before it takes effect; a failed change leaves both untouched.
 #[derive(uniffi::Object)]
 pub struct Store {
-    path: PathBuf,
-    items: Mutex<Vec<Item>>,
+    pub(crate) path: PathBuf,
+    inner: Mutex<Inner>,
 }
 
 #[uniffi::export]
@@ -72,11 +98,9 @@ impl Store {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, CoreError> {
         let path = PathBuf::from(path);
-        let items = load(&path)?;
-        Ok(Self {
-            path,
-            items: Mutex::new(items),
-        })
+        let state = load(&path)?.unwrap_or_default();
+        let inner = Inner { state, policy: BackupPolicy::default(), problem: None };
+        Ok(Self { path, inner: Mutex::new(inner) })
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -103,10 +127,7 @@ impl Store {
 
     pub fn update(&self, item: Item) -> Result<(), CoreError> {
         self.edit(|items| {
-            let slot = items
-                .iter_mut()
-                .find(|i| i.id == item.id)
-                .ok_or(CoreError::NotFound)?;
+            let slot = items.iter_mut().find(|i| i.id == item.id).ok_or(CoreError::NotFound)?;
             if (slot.kind == ItemKind::Folder) != (item.kind == ItemKind::Folder) {
                 return Err(CoreError::invalid("A folder can't become a connection."));
             }
@@ -116,27 +137,16 @@ impl Store {
     }
 
     /// Moves an item into a folder (`None` is the top level), before a sibling or at the end.
-    pub fn move_item(
-        &self,
-        id: String,
-        parent: Option<String>,
-        before: Option<String>,
-    ) -> Result<(), CoreError> {
+    pub fn move_item(&self, id: String, parent: Option<String>, before: Option<String>) -> Result<(), CoreError> {
         self.edit(|items| {
-            let from = items
-                .iter()
-                .position(|i| i.id == id)
-                .ok_or(CoreError::NotFound)?;
+            let from = items.iter().position(|i| i.id == id).ok_or(CoreError::NotFound)?;
             if before.as_deref() == Some(id.as_str()) {
                 return Ok(());
             }
             let mut item = items.remove(from);
             item.parent = parent;
             let to = match before {
-                Some(b) => items
-                    .iter()
-                    .position(|i| i.id == b && i.parent == item.parent)
-                    .ok_or(CoreError::NotFound)?,
+                Some(b) => items.iter().position(|i| i.id == b && i.parent == item.parent).ok_or(CoreError::NotFound)?,
                 None => items.len(),
             };
             items.insert(to, item);
@@ -147,10 +157,7 @@ impl Store {
     /// Copies one connection. The copy asks for its password until one is saved for it.
     pub fn duplicate(&self, id: String) -> Result<String, CoreError> {
         self.edit(|items| {
-            let at = items
-                .iter()
-                .position(|i| i.id == id)
-                .ok_or(CoreError::NotFound)?;
+            let at = items.iter().position(|i| i.id == id).ok_or(CoreError::NotFound)?;
             if items[at].kind == ItemKind::Folder {
                 return Err(CoreError::invalid("Folders can't be duplicated."));
             }
@@ -158,11 +165,7 @@ impl Store {
             copy.id = Uuid::new_v4().to_string();
             copy.name = format!("{} copy", copy.name.chars().take(190).collect::<String>());
             copy.favorite = false;
-            if copy
-                .own
-                .get(&Field::Password)
-                .is_some_and(|p| p == PASSWORD_SAVED)
-            {
+            if copy.own.get(&Field::Password).is_some_and(|p| p == PASSWORD_SAVED) {
                 copy.own.insert(Field::Password, PASSWORD_ASK.into());
             }
             let new_id = copy.id.clone();
@@ -171,10 +174,10 @@ impl Store {
         })
     }
 
-    /// Deletes an item and everything in it. Returns the deleted ids so that
-    /// their Keychain entries can be removed too.
+    /// Deletes an item and everything in it. Returns the deleted ids. A backup
+    /// is always made first; see [`Store::purgeable_passwords`] for their passwords.
     pub fn delete(&self, id: String) -> Result<Vec<String>, CoreError> {
-        self.edit(|items| {
+        self.edit_with_backup(|items| {
             let gone = model::subtree(items, &id);
             if gone.is_empty() {
                 return Err(CoreError::NotFound);
@@ -186,21 +189,34 @@ impl Store {
 }
 
 impl Store {
-    fn read<T>(&self, f: impl FnOnce(&[Item]) -> T) -> T {
-        f(&self.items.lock().unwrap_or_else(PoisonError::into_inner))
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn edit<T>(
-        &self,
-        f: impl FnOnce(&mut Vec<Item>) -> Result<T, CoreError>,
-    ) -> Result<T, CoreError> {
-        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = items.clone();
+    fn read<T>(&self, f: impl FnOnce(&[Item]) -> T) -> T {
+        f(&self.lock().state.items)
+    }
+
+    fn edit<T>(&self, f: impl FnOnce(&mut Vec<Item>) -> Result<T, CoreError>) -> Result<T, CoreError> {
+        self.commit(false, |state| f(&mut state.items))
+    }
+
+    fn edit_with_backup<T>(&self, f: impl FnOnce(&mut Vec<Item>) -> Result<T, CoreError>) -> Result<T, CoreError> {
+        self.commit(true, |state| f(&mut state.items))
+    }
+
+    pub(crate) fn commit<T>(&self, always_back_up: bool, f: impl FnOnce(&mut State) -> Result<T, CoreError>) -> Result<T, CoreError> {
+        let mut inner = self.lock();
+        let mut next = inner.state.clone();
         let out = f(&mut next)?;
-        if next != *items {
-            validate::tree(&next)?;
+        if next != inner.state {
+            validate::tree(&next.items)?;
+            let in_use = next.saved_passwords();
+            next.retired.extend(inner.state.saved_passwords());
+            next.retired.retain(|id| !in_use.contains(id));
+            backup::before_change(&self.path, &mut inner, always_back_up);
             save(&self.path, &next)?;
-            *items = next;
+            inner.state = next;
         }
         Ok(out)
     }
@@ -226,20 +242,19 @@ pub fn set_aside(path: String) -> Result<String, CoreError> {
     Ok(to.to_string_lossy().into_owned())
 }
 
-fn load(path: &Path) -> Result<Vec<Item>, CoreError> {
+/// `None` if there is no file.
+pub(crate) fn load(path: &Path) -> Result<Option<State>, CoreError> {
     let file = match File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let damaged = |message: String| CoreError::Damaged { message };
     let mut text = String::new();
-    file.take(MAX_FILE + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| match e.kind() {
-            ErrorKind::InvalidData => damaged("it isn't text".into()),
-            _ => e.into(),
-        })?;
+    file.take(MAX_FILE + 1).read_to_string(&mut text).map_err(|e| match e.kind() {
+        ErrorKind::InvalidData => damaged("it isn't text".into()),
+        _ => e.into(),
+    })?;
     if text.len() as u64 > MAX_FILE {
         return Err(damaged("it is too large".into()));
     }
@@ -248,42 +263,33 @@ fn load(path: &Path) -> Result<Vec<Item>, CoreError> {
     struct Version {
         format: u32,
     }
-    let place = |e: serde_json::Error| {
-        damaged(format!(
-            "there is a problem at line {}, column {}",
-            e.line(),
-            e.column()
-        ))
-    };
+    let place = |e: serde_json::Error| damaged(format!("there is a problem at line {}, column {}", e.line(), e.column()));
     let version: Version = serde_json::from_str(&text).map_err(place)?;
     if version.format > FORMAT {
         return Err(CoreError::TooNew);
     }
     let file: FileIn = serde_json::from_str(&text).map_err(place)?;
     validate::tree(&file.items).map_err(|e| damaged(e.to_string()))?;
-    Ok(file.items)
+    Ok(Some(State { items: file.items, retired: file.retired }))
 }
 
-/// Writes a complete new file, then swaps it in, so a crash or a full disk
-/// leaves either the old file or the new one, never half of each.
-fn save(path: &Path, items: &[Item]) -> Result<(), CoreError> {
-    let dir = path.parent().ok_or_else(|| CoreError::Io {
-        message: "no folder".into(),
-    })?;
+pub(crate) fn encode(state: &State) -> Result<Vec<u8>, CoreError> {
+    serde_json::to_vec_pretty(&FileOut { format: FORMAT, state }).map_err(|e| CoreError::Io { message: e.to_string() })
+}
+
+fn save(path: &Path, state: &State) -> Result<(), CoreError> {
+    write_private(path, &encode(state)?)
+}
+
+/// Writes a complete new file that only the user can read, then swaps it in, so
+/// a crash or a full disk leaves either the old file or the new one, never half.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let dir = path.parent().ok_or_else(|| CoreError::Io { message: "no folder".into() })?;
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let temp = dir.join(format!(".connections-{}.tmp", Uuid::new_v4()));
+    let temp = dir.join(format!(".fairlead-{}.tmp", Uuid::new_v4()));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        let bytes = serde_json::to_vec_pretty(&FileOut {
-            format: FORMAT,
-            items,
-        })
-        .map_err(std::io::Error::other)?;
-        file.write_all(&bytes)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temp, path)?;
         File::open(dir)?.sync_all()

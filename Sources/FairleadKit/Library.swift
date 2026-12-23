@@ -84,17 +84,57 @@ public final class Library {
         try save(item)
     }
 
-    /// Deletes an item, everything in it and all their passwords. Returns the deleted ids.
+    /// Deletes an item and everything in it. Their passwords leave the Keychain
+    /// once no backup could bring the items back. Returns the deleted ids.
     @discardableResult
     public func delete(_ id: String) throws -> [String] {
         let gone = try store.delete(id: id)
         items = store.items()
-        var failure: (any Error)?
-        for id in gone {
-            do { try vault.deletePassword(for: id) } catch { failure = failure ?? error }
-        }
-        if let failure { throw failure }
+        try removeUnusedPasswords()
         return gone
+    }
+
+    /// Removes the Keychain entries that neither the tree nor any backup needs.
+    public func removeUnusedPasswords() throws {
+        // An unreadable backup might still need one, so then nothing is removed.
+        guard let ids = try? store.purgeablePasswords(), !ids.isEmpty else { return }
+        for id in ids { try vault.deletePassword(for: id) }
+        try store.passwordsPurged(ids: ids)
+    }
+
+    // MARK: Backups
+
+    public func setBackupPolicy(_ policy: BackupPolicy) throws { try store.setBackupPolicy(policy: policy) }
+    public var backupFolder: String { store.backupFolder() }
+    public func backups() throws -> [BackupInfo] { try store.backups() }
+    public func backUpNow() throws { try store.backUpNow() }
+    public func previewRestore(_ name: String) throws -> RestorePreview { try store.previewRestore(name: name) }
+
+    /// Why the last automatic backup failed, once.
+    public func takeBackupProblem() -> String? { store.takeBackupProblem() }
+
+    /// Runs off the main thread, since a backup folder may be on a slow disk.
+    public func backUpIfDue(every seconds: UInt64) async throws {
+        let store = store
+        _ = try await Task.detached { try store.backUpIfDue(minAgeSeconds: seconds) }.value
+        try removeUnusedPasswords()
+    }
+
+    public func deleteBackup(_ name: String) throws {
+        try store.deleteBackup(name: name)
+        try removeUnusedPasswords()
+    }
+
+    public func restore(_ name: String) throws {
+        try store.restore(name: name)
+        items = store.items()
+        // The backup may say a password is saved that was removed since. Ask instead.
+        guard let stored = try? vault.storedIDs() else { return }
+        for var item in items where item.own[.password] == PasswordMode.saved && !stored.contains(item.id) {
+            item.own[.password] = PasswordMode.ask
+            try store.update(item: item)
+        }
+        items = store.items()
     }
 
     public func duplicate(_ id: String) throws -> String {

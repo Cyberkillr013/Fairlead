@@ -20,8 +20,5 @@ pub fn parse_quick_connect(text: String) -> Option<QuickTarget> {
     if !host_ok(host) || user.is_some_and(|u| u.is_empty() || !username_ok(u)) {
         return None;
     }
-    Some(QuickTarget {
-        user: user.map(Into::into),
-        host: host.into(),
-    })
+    Some(QuickTarget { user: user.map(Into::into), host: host.into() })
 }

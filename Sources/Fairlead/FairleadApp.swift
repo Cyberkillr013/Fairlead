@@ -11,6 +11,7 @@ struct FairleadApp: App {
             Group {
                 if let model = launch.model {
                     MainView().environment(model)
+                        .task { await model.runBackupSchedule() }
                         #if DEBUG
                         .task { await DebugSnapshot.runIfRequested(model) }
                         #endif
@@ -24,7 +25,7 @@ struct FairleadApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands { if let model = launch.model { FairleadCommands(model: model) } }
 
-        Settings { SettingsView().preferredColorScheme(appearance.scheme) }
+        Settings { SettingsView(model: launch.model).preferredColorScheme(appearance.scheme) }
     }
 }
 
@@ -66,6 +67,9 @@ struct FairleadCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button("Close Session") { model.closeActive() }
                 .keyboardShortcut("w").disabled(model.layout.activeTab == nil)
+            Divider()
+            Button("Back Up Now") { model.backUpNow() }
+            Button("Restore from Backup…") { model.showsBackups = true }
         }
         CommandGroup(after: .textEditing) {
             Button("Find Connection") { model.focusRequest = .search }.keyboardShortcut("f")
