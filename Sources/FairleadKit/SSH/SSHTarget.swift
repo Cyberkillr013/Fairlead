@@ -1,0 +1,95 @@
+import Foundation
+
+/// One server to connect to. Everything here has passed the core's checks.
+public struct SSHTarget: Sendable, Equatable {
+    public let host: String, port: UInt16, user: String
+
+    public init(host: String, port: UInt16, user: String) {
+        self.host = host; self.port = port; self.user = user
+    }
+
+    public var display: String { user.isEmpty ? host : "\(user)@\(host)" }
+}
+
+/// Builds ssh's arguments. They go to the program as a list, never through a shell.
+///
+/// Options on the command line win over the user's ~/.ssh/config, so that file
+/// still works for keys, agents and proxies but can't weaken host key checking.
+public enum SSHCommand {
+    public static let program = "/usr/bin/ssh"
+
+    /// Options for the real session.
+    public static func session(_ target: SSHTarget, key: HostKey, knownHosts: String) -> [String] {
+        options(common(knownHosts: knownHosts) + [
+            "StrictHostKeyChecking=yes",
+            "HostKeyAlgorithms=\(hostKeyAlgorithmsFor(key: key))",
+            "NumberOfPasswordPrompts=3",
+            "ServerAliveInterval=30", "ServerAliveCountMax=3",
+            // Runs our own helper once signed in, so the app knows. See Askpass.
+            "PermitLocalCommand=yes", "LocalCommand=exec \"$SSH_ASKPASS\" --connected",
+        ]) + address(target)
+    }
+
+    /// Options for a look at the server's host key. It can't sign in, and what it
+    /// "accepts" goes to a throwaway file that is only read to show the fingerprint.
+    static func probe(_ target: SSHTarget, prefer trusted: HostKey?, knownHosts: String) -> [String] {
+        options(common(knownHosts: knownHosts) + [
+            "StrictHostKeyChecking=accept-new", "HashKnownHosts=no",
+            "BatchMode=yes", "PreferredAuthentications=none", "PubkeyAuthentication=no",
+            "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
+            "PermitLocalCommand=no", "ClearAllForwardings=yes", "SessionType=none", "RequestTTY=no",
+        ] + (trusted.map { ["HostKeyAlgorithms=^\(hostKeyAlgorithmsFor(key: $0))"] } ?? []))
+        // Not the real username: the server isn't trusted yet.
+        + address(SSHTarget(host: target.host, port: target.port, user: "fairlead"))
+    }
+
+    private static func common(knownHosts: String) -> [String] {
+        [
+            "UserKnownHostsFile=\(knownHosts)", "GlobalKnownHostsFile=/dev/null", "KnownHostsCommand=none",
+            "HostKeyAlias=\(hostKeyAlias())", "VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no",
+            // A shared connection would skip the host key check.
+            "ControlMaster=no", "ControlPath=none",
+            "ForwardAgent=no", "ForwardX11=no", "ConnectTimeout=15",
+        ]
+    }
+
+    private static func options(_ list: [String]) -> [String] { list.flatMap { ["-o", $0] } }
+
+    private static func address(_ target: SSHTarget) -> [String] {
+        ["-p", String(target.port)] + (target.user.isEmpty ? [] : ["-l", target.user]) + ["--", target.host]
+    }
+
+    /// A short list, so nothing unexpected from the app's environment reaches ssh.
+    public static func environment(askpass: Askpass?) -> [String: String] {
+        let inherited = ProcessInfo.processInfo.environment
+        var env = ["TERM": "xterm-256color", "LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"]
+        for name in ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"] { env[name] = inherited[name] }
+        if let askpass {
+            env["SSH_ASKPASS"] = askpass.helper
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["FAIRLEAD_ASKPASS_SOCKET"] = askpass.socketPath
+        }
+        return env
+    }
+}
+
+/// A folder only this user can open, for one session's files.
+public final class PrivateFolder: Sendable {
+    public let path: String
+
+    public init() throws {
+        // mkdtemp creates it with mode 0700 and a name nobody can guess.
+        var template = Array((NSTemporaryDirectory() + "fl-XXXXXXXX").utf8CString)
+        guard mkdtemp(&template) != nil else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        path = String(decoding: template.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    public func write(_ text: String, to name: String) throws -> String {
+        let file = path + "/" + name
+        try Data(text.utf8).write(to: URL(filePath: file), options: .atomic)
+        return file
+    }
+
+    public func remove() { try? FileManager.default.removeItem(atPath: path) }
+    deinit { try? FileManager.default.removeItem(atPath: path) }
+}

@@ -42,6 +42,13 @@ public final class Library {
         return Set(store.visibleIds(query: query, favoritesOnly: favoritesOnly))
     }
 
+    /// The saved password an item signs in with: its own or the one it inherits.
+    public func savedPassword(for id: String) throws -> String? {
+        let resolved = resolve(.password, for: id)
+        guard resolved.value == PasswordMode.saved, let source = resolved.sourceId else { return nil }
+        return try vault.password(for: source)
+    }
+
     public func isInside(_ id: String, _ ancestor: String) -> Bool {
         var next: String? = id
         while let current = next {

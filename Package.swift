@@ -5,6 +5,9 @@ import PackageDescription
 let package = Package(
     name: "Fairlead",
     platforms: [.macOS(.v26)],
+    dependencies: [
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+    ],
     targets: [
         .target(
             name: "FairleadCoreFFI",
@@ -21,7 +24,8 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(name: "FairleadKit", dependencies: ["FairleadCore"]),
-        .executableTarget(name: "Fairlead", dependencies: ["FairleadKit"]),
-        .testTarget(name: "FairleadKitTests", dependencies: ["FairleadKit"]),
+        .executableTarget(name: "fairlead-askpass", path: "Sources/FairleadAskpass"),
+        .executableTarget(name: "Fairlead", dependencies: ["FairleadKit", "SwiftTerm", "fairlead-askpass"]),
+        .testTarget(name: "FairleadKitTests", dependencies: ["FairleadKit", "fairlead-askpass"]),
     ]
 )
