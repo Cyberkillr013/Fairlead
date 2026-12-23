@@ -1,54 +1,172 @@
 # Fairlead
 
-A native macOS remote connection manager for RDP and SSH, with an mRemoteNG-style workflow.
+Fairlead is a Mac app that keeps your remote desktop (RDP) and SSH connections in one window. It
+works much like mRemoteNG on Windows: a tree of folders and connections on the left, sessions in
+tabs on the right, and settings that connections take over from their folder.
 
-**Status: milestones 1 to 8 of 9.** RDP and SSH work, with tunnels, import from mRemoteNG, backups and
-external tools. The security review (milestone 9) is in progress. Not tried against a real Windows server yet.
+![The main window in dark mode: a connection tree, two tabs and a sign-in box](docs/images/main-dark.png)
 
-## Build
+**This is a first release.** The RDP and SSH parts are tested against test servers made for this
+project, not yet widely against real Windows servers. Expect rough edges, keep your old tool at
+hand, and please [report what doesn't work](../../issues).
 
-Needs an Apple silicon Mac with macOS 26 or later, Apple's Command Line Tools, [Rust](https://rustup.rs) and
-[CMake](https://cmake.org). Xcode is not required. The first build downloads OpenSSL and FreeRDP and checks their hashes.
+Fairlead is free and open source. It isn't affiliated with mRemoteNG, FreeRDP or Microsoft.
+
+## What it does
+
+- RDP and SSH sessions in tabs, side by side if you like
+- Folders, favorites, search and quick connect
+- Settings can be inherited from the folder, one by one
+- Import from mRemoteNG (`confCons.xml`), including passwords. If the file has a master password, you need it
+- Passwords in the macOS Keychain
+- Connections through other SSH servers, also for RDP
+- RDP: text clipboard, sound, microphone, printers and smart cards, each only if you turn it on
+- Automatic backups of your connection list, with a preview before restoring
+- External tools that run before, after or for a connection
+- Light and dark mode
+
+| | |
+| --- | --- |
+| ![The main window in light mode with the activity log open](docs/images/main-light.png) | ![The import window, listing two connections as ready](docs/images/import.png) |
+| The activity log, here with a missing external tool | Import shows what it found before it changes anything |
+| ![A dialog about an unknown certificate with its fingerprint](docs/images/certificate.png) | |
+| An unknown certificate: nothing has been sent yet | |
+
+All pictures show made-up data. They were drawn by the app itself without the see-through glass
+effect that macOS adds, so the app looks a little different on your screen.
+
+## What you need
+
+- A Mac with Apple silicon (M1 or later)
+- macOS 26 or later
+
+## Install
+
+1. Download `Fairlead-<version>.dmg` and `SHA256SUMS` from the [Releases page](../../releases).
+2. Check the download (see below).
+3. Open the `.dmg` file and drag Fairlead to Applications.
+
+There is also a `.zip` with the same app.
+
+### Check the download
+
+In Terminal, go to the folder with both files and run:
+
+    cd ~/Downloads
+    shasum -a 256 --ignore-missing -c SHA256SUMS
+
+It must say `OK` after the file name. If it doesn't, delete the file and don't open it. This shows
+that the file is the one from the Releases page. It can't tell you whether to trust the people who
+made it.
+
+### The first start
+
+Fairlead isn't signed with a paid Apple developer account and Apple hasn't checked it
+("notarised"), so macOS blocks it the first time. If you trust this download:
+
+1. Open Fairlead from Applications. macOS says that it can't check the app. Close the message
+   without moving the app to the Trash.
+2. Open System Settings > Privacy & Security and scroll down to Security.
+3. Next to the message about Fairlead, click **Open Anyway**. The button is there for about an hour
+   after your attempt.
+4. Confirm with your password or Touch ID.
+
+You do this once per version. Leave Gatekeeper, the macOS feature behind this, turned on. If you'd
+rather not make the exception, build the app yourself (below).
+
+macOS also asks whether Fairlead may find devices on your local network. It needs that for servers
+on your own network. After an update, macOS may ask again whether Fairlead may use its passwords in
+the Keychain, because each version has a different signature.
+
+## Security in plain words
+
+- **Passwords** are only in your login keychain, which macOS encrypts. They're never in Fairlead's
+  own files or backups. They stay on this Mac and don't go to iCloud.
+- **Servers must prove who they are.** Fairlead shows an unknown server's fingerprint and asks you
+  before it sends a name or password. If a known server suddenly shows another certificate or key,
+  the connection is blocked.
+- **RDP** needs Network Level Authentication and TLS 1.2 or later. You can allow less for a single
+  old server; the tree marks it with a warning sign.
+- **SSH** uses the `ssh` that comes with macOS, with your keys and `~/.ssh/config`. That file can't
+  turn off Fairlead's check of the server.
+- **Imports and backups are not trusted blindly.** Weaker security settings from an mRemoteNG file
+  aren't taken over, and settings that can run commands wait for your review.
+- **No telemetry, no account, no update check.** Fairlead connects only to the servers you choose.
+
+Things you should know:
+
+- Fairlead's own files aren't encrypted. They contain server names and usernames, but no passwords.
+- Someone who controls your unlocked Mac account can use what you can use.
+- Fairlead doesn't run in Apple's app sandbox.
+
+How to report a security problem: [SECURITY.md](SECURITY.md).
+
+## Known limits
+
+- RD Gateway, Remote Credential Guard, Kerberos sign-in and server farms behind a connection broker
+  aren't supported. Fairlead refuses such connections rather than making them in a weaker way.
+- Accounts that forbid NTLM, such as members of "Protected Users", can't sign in over RDP.
+- The RDP clipboard carries text only, no files or pictures.
+- No VNC, SFTP, Telnet or web connections.
+- No automatic updates. Look at the Releases page now and then.
+
+## Where your data is
+
+| What | Where |
+| --- | --- |
+| Connections, without passwords | `~/Library/Application Support/Fairlead/connections.json` |
+| Backups, without passwords | `Backups` next to it, or a folder you choose |
+| Servers you trust | `ssh-host-keys.json` and `rdp-certificates.json` in the same folder |
+| External tools, and the activity log if you turn on its file | `external-tools.json`, `activity.log` in the same folder |
+| Passwords | Login keychain, entries named "Fairlead connection password" |
+| App settings | `~/Library/Preferences/local.fairlead.Fairlead.plist` |
+
+## Uninstall
+
+1. Quit Fairlead and move it from Applications to the Trash.
+2. In Finder, choose Go > Go to Folder, open `~/Library/Application Support` and move the
+   `Fairlead` folder to the Trash. **This removes your connections and backups.** If you chose
+   another backup folder, remove that too.
+3. Open Keychain Access, search for "Fairlead" and delete the entries named "Fairlead connection
+   password".
+4. To remove the app's settings, run `defaults delete local.fairlead.Fairlead` in Terminal.
+5. macOS may keep a folder named `local.fairlead.Fairlead.savedState` in
+   `~/Library/Saved Application State`. You can delete it.
+
+## Build it yourself
+
+You need an Apple silicon Mac with macOS 26 or later, Apple's Command Line Tools
+(`xcode-select --install`), [Rust](https://rustup.rs) and [CMake](https://cmake.org). Xcode isn't
+required. The first build downloads OpenSSL, FreeRDP, SwiftTerm and Rust packages. The versions are
+pinned, and the script checks the hashes of OpenSSL and FreeRDP.
 
     ./Scripts/test.sh
     ./Scripts/bundle.sh
     open dist/Fairlead.app
 
-The app is signed for this Mac only. Other Macs need a Developer ID signature.
+| Folder | What is in it |
+| --- | --- |
+| `core` | Rust: connection tree, inheritance, checks, saving, backups, import |
+| `Sources/FairleadKit` | Swift: Keychain, sessions, tabs |
+| `Sources/Fairlead` | The app, in SwiftUI and AppKit |
+| `Sources/FairleadRDP` | A small C wrapper around FreeRDP, see [docs/rdp.md](docs/rdp.md) |
+| `Sources/FairleadAskpass` | Hands passwords to `ssh` |
+| `Scripts` | Build, tests, packaging, a fake RDP server |
+| `Tests` | Swift and C tests, a fake SSH server |
 
-## Layout
-
-- `core`: Rust core with the connection tree, inheritance, validation and safe saving
-- `Sources/FairleadKit`: Keychain, library and tab logic
-- `Sources/Fairlead`: the SwiftUI and AppKit app
-- `Sources/FairleadRDP`: a small C wrapper around FreeRDP, see `docs/rdp.md`
-- `Sources/FairleadAskpass`: hands passwords to ssh
-- `Scripts`: builds, tests, packaging and a fake RDP server
-- `Tests/FakeSSHServer`: a fake SSH server
-
-## Checking the import against mRemoteNG
-
-The import tests use fake files. To also check files made by mRemoteNG itself, clone mRemoteNG and run, in `core`:
+The import tests use made-up files. To also check files made by mRemoteNG itself, clone mRemoteNG
+and run, in `core`:
 
     MREMOTENG_FILES=<mRemoteNG>/mRemoteNGTests/Resources cargo test --lib opens_files -- --ignored
 
-## Where your data is
+`./Scripts/release.sh <version>` makes the files for a release. It uploads nothing.
 
-- Connections: `~/Library/Application Support/Fairlead/connections.json`, readable only by you. It never contains passwords.
-- Backups: a `Backups` folder next to it, or one you choose. No passwords in there either.
-- Passwords: the login keychain, one entry per item. A deleted item's entry goes when no backup needs it any more.
+## Contributing
 
-- `ssh-host-keys.json`, `rdp-certificates.json`: the servers you trust. If one can't be read, nothing connects.
-- `external-tools.json`, and `activity.log` if you turn that on.
+Bug reports and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Never post
+passwords, real server names or a `confCons.xml` file.
 
-## Known limits
+## Licence
 
-- RD Gateway, Remote Credential Guard, Kerberos sign-in and farms behind a connection broker aren't supported.
-  Connections that ask for one of these are refused rather than made in a weaker way.
-- VNC, SFTP and web connections aren't supported.
-- Files in Application Support aren't encrypted: they list servers and usernames, never passwords.
-
-## Rules
-
-- No real hosts, passwords, keys or `confCons.xml` files in this repository. Tests use reserved example addresses only.
-- No telemetry.
+[MIT](LICENSE). The app contains FreeRDP, OpenSSL, SwiftTerm, UniFFI and other open source software
+under their own licences: [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -6,7 +6,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=26.0
 export CARGO_TARGET_DIR="$PWD/core/target"
 
-(cd core && cargo build --release --locked --lib)
+# Panic messages contain source paths; keep the user's own folders out of them.
+# (The encoded form, separated by 0x1f, allows spaces in paths.)
+(cd core && CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s\x1f--remap-path-prefix=%s\x1f--remap-path-prefix=%s' \
+    "$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$(dirname "$PWD")=/fairlead")" \
+    cargo build --release --locked --lib)
 lib="core/target/release/libfairlead_core.a"
 (cd core && cargo run --quiet --locked --features bindgen --bin uniffi-bindgen -- \
     generate --library "../$lib" --language swift --no-format --out-dir ../build/bindings)
