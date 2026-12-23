@@ -56,7 +56,7 @@ pub(crate) struct State {
     /// removed once no backup needs them either.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired: BTreeSet<String>,
-    /// Where the saved passwords of deleted connections went: connection id to
+    /// Where the passwords of deleted connections went: connection id to
     /// Keychain entry to a hash from [`backup::password_uses`]. A backup can be
     /// changed by others, so this decides whether a restored one may use them again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -132,7 +132,9 @@ impl Store {
             let item = tree.get(&id).ok_or(CoreError::NotFound)?;
             let mut values: HashMap<_, _> = model::all_fields(item.kind).into_iter().map(|f| (f, tree.value(item, f).to_owned())).collect();
             for off in tree.blocked(item).into_keys() {
-                values.insert(off, off.app_default().into());
+                if let Some(value) = values.get_mut(&off) {
+                    *value = off.app_default().into();
+                }
             }
             Ok(values)
         })

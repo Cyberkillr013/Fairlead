@@ -198,7 +198,16 @@ impl Field {
     /// Whether the value can make something run or open a way into a network, so
     /// that an imported one stays off until the user has looked at it.
     pub(crate) fn can_run_code(self) -> bool {
-        matches!(self, Field::SshOptions | Field::OpeningCommand | Field::ToolBefore | Field::ToolAfter | Field::ToolMain)
+        matches!(
+            self,
+            Field::SshOptions
+                | Field::OpeningCommand
+                | Field::StartProgram
+                | Field::StartFolder
+                | Field::ToolBefore
+                | Field::ToolAfter
+                | Field::ToolMain
+        )
     }
 }
 
@@ -432,15 +441,18 @@ impl<'a> Tree<'a> {
     }
 
     /// Settings in effect for an item that can run something, and where they are set.
+    /// Also those for another kind of connection, since the kind can be changed later.
     pub fn commands(&self, item: &'a Item) -> BTreeMap<Field, (&'a str, &'a Item)> {
-        let fields = all_fields(item.kind).into_iter().filter(|f| f.can_run_code());
+        let fields = all_fields(ItemKind::Folder).into_iter().filter(|f| f.can_run_code());
         fields.filter_map(|f| Some((f, self.resolve(item, f).filter(|(value, _)| !value.is_empty())?))).collect()
     }
 
     /// Those that are off, because this item or the one they come from needs a review.
+    /// What only a folder keeps off is left out if it doesn't apply to this kind.
     pub fn blocked(&self, item: &'a Item) -> BTreeMap<Field, (&'a str, &'a Item)> {
         let mut commands = self.commands(item);
-        commands.retain(|_, (_, source)| item.needs_review || source.needs_review);
+        let applies = all_fields(item.kind);
+        commands.retain(|field, (_, source)| item.needs_review || (source.needs_review && applies.contains(field)));
         commands
     }
 }
@@ -467,7 +479,7 @@ pub struct PendingSetting {
 pub(crate) fn pending(items: &[Item], id: &str) -> Vec<PendingSetting> {
     let tree = Tree::new(items);
     let Some(item) = tree.get(id) else { return Vec::new() };
-    let mut sources: Vec<&Item> = Vec::new();
+    let mut sources: Vec<&Item> = if item.needs_review { vec![item] } else { Vec::new() };
     for (_, source) in tree.blocked(item).into_values() {
         if !sources.iter().any(|s| s.id == source.id) {
             sources.push(source);
