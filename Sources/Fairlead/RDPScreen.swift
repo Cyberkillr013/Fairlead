@@ -1,0 +1,296 @@
+import SwiftUI
+import AppKit
+import Carbon.HIToolbox
+import Metal
+import QuartzCore
+import FairleadKit
+
+/// The remote desktop's picture, mouse and keyboard.
+@MainActor
+final class RDPScreen {
+    struct Size: Equatable { var width: UInt32, height: UInt32, scale: UInt32 }
+
+    let view = RDPView()
+    var onResize: (Size) -> Void = { _ in }
+    private var resizeTask: Task<Void, Never>?
+    private var requested: Size?
+
+    init() {
+        view.onLayout = { [weak self] in self?.layoutChanged() }
+    }
+
+    /// The desktop that fits this view exactly, sharp on a Retina display.
+    var wantedSize: Size {
+        let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let bounds = view.bounds.width > 100 && view.bounds.height > 100 ? view.bounds.size : NSSize(width: 1280, height: 800)
+        func clamp(_ v: CGFloat) -> UInt32 { UInt32(min(max(v * scale, 200), 8192)) }
+        return Size(width: clamp(bounds.width) & ~1, height: clamp(bounds.height), scale: UInt32(scale * 100))
+    }
+
+    func attach(_ connection: RDPConnection) {
+        view.connection = connection
+        requested = wantedSize
+    }
+
+    func detach() { view.connection = nil }
+    func refresh() { view.draw() }
+    func focus() { view.window?.makeFirstResponder(view) }
+
+    func show(_ cursor: RDPCursor) {
+        view.remoteCursor = switch cursor {
+        case .standard: .arrow
+        case .hidden: RDPView.emptyCursor
+        case .image(let pixels, let width, let height, let x, let y): RDPView.cursor(pixels, width, height, x, y, scale: view.window?.backingScaleFactor ?? 2)
+        }
+    }
+
+    /// Waits until the user stops dragging, since every size makes Windows lay out its desktop again.
+    private func layoutChanged() {
+        resizeTask?.cancel()
+        resizeTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, view.connection != nil, view.window != nil, wantedSize != requested else { return }
+            requested = wantedSize
+            onResize(wantedSize)
+        }
+    }
+}
+
+final class RDPView: NSView {
+    var connection: RDPConnection? { didSet { if connection !== oldValue { releaseEverything(oldValue); connection?.picture.markAllChanged() } } }
+    var onLayout: () -> Void = {}
+    var remoteCursor = NSCursor.arrow { didSet { window?.invalidateCursorRects(for: self) } }
+
+    private let device = MTLCreateSystemDefaultDevice()
+    private lazy var queue = device?.makeCommandQueue()
+    private var texture: (any MTLTexture)?
+    private var metal: CAMetalLayer { layer as! CAMetalLayer }
+    private var pressed: Set<UInt16> = []
+    private var scrollRest = CGPoint.zero
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = CAMetalLayer()
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = false // the picture is copied straight in
+        layer.isOpaque = true // the fourth byte isn't transparency
+        layer.contentsGravity = .resizeAspect
+        layer.backgroundColor = NSColor.black.cgColor
+        layer.allowsNextDrawableTimeout = true
+        return layer
+    }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func layout() { super.layout(); onLayout(); connection?.picture.markAllChanged(); draw() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); onLayout() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connection?.picture.markAllChanged(); draw() }
+
+    // MARK: Picture
+
+    func draw() {
+        guard let device, let queue, let picture = connection?.picture, window != nil else { return }
+        var changed = false
+        picture.takeChanges { size, area, start, stride in
+            if texture?.width != size.width || texture?.height != size.height {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.width, height: size.height, mipmapped: false)
+                texture = device.makeTexture(descriptor: d)
+                metal.drawableSize = CGSize(width: size.width, height: size.height)
+            }
+            texture?.replace(region: MTLRegionMake2D(area.x, area.y, area.width, area.height), mipmapLevel: 0, withBytes: start, bytesPerRow: stride)
+            changed = true
+        }
+        guard changed, let texture, let drawable = metal.nextDrawable(), drawable.texture.width == texture.width, drawable.texture.height == texture.height,
+              let commands = queue.makeCommandBuffer(), let copy = commands.makeBlitCommandEncoder() else { return }
+        copy.copy(from: texture, to: drawable.texture)
+        copy.endEncoding()
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    static let emptyCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+
+    static func cursor(_ pixels: Data, _ width: Int, _ height: Int, _ x: Int, _ y: Int, scale: CGFloat) -> NSCursor {
+        guard width > 0, height > 0, pixels.count >= width * height * 4, let provider = CGDataProvider(data: pixels as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return .arrow }
+        let size = NSSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)
+        return NSCursor(image: NSImage(cgImage: image, size: size), hotSpot: NSPoint(x: CGFloat(x) / scale, y: CGFloat(y) / scale))
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: connection == nil ? .arrow : remoteCursor) }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    /// The desktop is centred and keeps its proportions, so part of the view may be empty.
+    private func place(_ event: NSEvent) -> (x: UInt32, y: UInt32)? {
+        guard let size = connection?.picture.size, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        let scale = min(bounds.width / CGFloat(size.width), bounds.height / CGFloat(size.height))
+        let left = (bounds.width - CGFloat(size.width) * scale) / 2, top = (bounds.height - CGFloat(size.height) * scale) / 2
+        func clamp(_ v: CGFloat, _ limit: Int) -> UInt32 { UInt32(min(max(v, 0), CGFloat(limit - 1))) }
+        return (clamp((point.x - left) / scale, size.width), clamp((point.y - top) / scale, size.height))
+    }
+
+    private func press(_ event: NSEvent, _ button: RDPConnection.Button, _ down: Bool) {
+        if down { window?.makeFirstResponder(self) }
+        if let p = place(event) { connection?.button(button, down: down, p.x, p.y) }
+    }
+    private func other(_ event: NSEvent) -> RDPConnection.Button { event.buttonNumber == 3 ? .back : event.buttonNumber == 4 ? .forward : .middle }
+
+    override func mouseMoved(with event: NSEvent) { if let p = place(event) { connection?.move(p.x, p.y) } }
+    override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseDown(with event: NSEvent) { press(event, .left, true) }
+    override func mouseUp(with event: NSEvent) { press(event, .left, false) }
+    override func rightMouseDown(with event: NSEvent) { press(event, .right, true) }
+    override func rightMouseUp(with event: NSEvent) { press(event, .right, false) }
+    override func otherMouseDown(with event: NSEvent) { press(event, other(event), true) }
+    override func otherMouseUp(with event: NSEvent) { press(event, other(event), false) }
+
+    override func scrollWheel(with event: NSEvent) {
+        // A wheel notch is 120. Trackpads report points, of which about ten feel like a line.
+        let factor: CGFloat = event.hasPreciseScrollingDeltas ? 4 : 120
+        scrollRest.x += event.scrollingDeltaX * factor
+        scrollRest.y += event.scrollingDeltaY * factor
+        let x = Int32(scrollRest.x), y = Int32(scrollRest.y)
+        guard x != 0 || y != 0 else { return }
+        scrollRest.x -= CGFloat(x)
+        scrollRest.y -= CGFloat(y)
+        connection?.scroll(vertical: y, horizontal: -x)
+    }
+
+    // MARK: Keyboard
+
+    /// Sends Command as the Windows key and passes on more shortcuts. Otherwise the
+    /// usual Command shortcuts (copy, paste, …) become Control on the server.
+    var sendsKeyCombinations = false
+    private static let control: UInt16 = 0x1D
+
+    override func becomeFirstResponder() -> Bool {
+        connection?.focus(capsLock: NSEvent.modifierFlags.contains(.capsLock))
+        return true
+    }
+    override func resignFirstResponder() -> Bool { releaseEverything(connection); return true }
+
+    /// Nothing may stay pressed on the server after switching away.
+    private func releaseEverything(_ connection: RDPConnection?) {
+        for code in pressed { connection?.key(code, down: false) }
+        pressed = []
+    }
+
+    private func send(_ code: UInt16, down: Bool, isRepeat: Bool = false) {
+        guard code != 0 else { return }
+        if down { pressed.insert(code) } else { pressed.remove(code) }
+        connection?.key(code, down: down, isRepeat: isRepeat)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags
+        // Option makes characters on a Mac ("@" or "{" on many keyboards) that sit
+        // elsewhere on a Windows keyboard. Send the character itself.
+        if flags.contains(.option), !flags.contains(.command), !flags.contains(.control), let text = event.characters, !text.isEmpty,
+           text != event.charactersIgnoringModifiers, text.unicodeScalars.allSatisfy({ $0.value >= 0x20 && !(0xF700...0xF8FF).contains($0.value) }) {
+            let held = pressed.intersection([0x38, 0x138]) // Alt, or the server would see Alt+character
+            held.forEach { connection?.key($0, down: false) }
+            connection?.type(text)
+            held.forEach { connection?.key($0, down: true) }
+            return
+        }
+        send(RDPConnection.scancode(forMacKey: event.keyCode), down: true, isRepeat: event.isARepeat)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        let code = RDPConnection.scancode(forMacKey: event.keyCode)
+        if pressed.contains(code) { send(code, down: false) }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let flag: NSEvent.ModifierFlags
+        switch Int(event.keyCode) {
+        case kVK_Shift, kVK_RightShift: flag = .shift
+        case kVK_Control, kVK_RightControl: flag = .control
+        case kVK_Option, kVK_RightOption: flag = .option
+        case kVK_Command, kVK_RightCommand:
+            guard sendsKeyCombinations else { return }
+            flag = .command
+        case kVK_CapsLock:
+            connection?.focus(capsLock: event.modifierFlags.contains(.capsLock))
+            return
+        default: return
+        }
+        let code = RDPConnection.scancode(forMacKey: event.keyCode)
+        // With both shift keys down, the flag stays set when one goes up.
+        send(code, down: event.modifierFlags.contains(flag) && !pressed.contains(code))
+    }
+
+    /// The Edit menu's shortcuts, as Control plus the same key.
+    private func controlShortcut(_ key: Int) {
+        let code = RDPConnection.scancode(forMacKey: UInt16(key))
+        connection?.key(Self.control, down: true)
+        connection?.key(code, down: true)
+        connection?.key(code, down: false)
+        connection?.key(Self.control, down: false)
+    }
+    @objc func copy(_ sender: Any?) { controlShortcut(kVK_ANSI_C) }
+    @objc func paste(_ sender: Any?) { controlShortcut(kVK_ANSI_V) }
+    @objc func cut(_ sender: Any?) { controlShortcut(kVK_ANSI_X) }
+    @objc func undo(_ sender: Any?) { controlShortcut(kVK_ANSI_Z) }
+    @objc func redo(_ sender: Any?) { controlShortcut(kVK_ANSI_Y) }
+    override func selectAll(_ sender: Any?) { controlShortcut(kVK_ANSI_A) }
+
+    func sendControlAltDelete() {
+        let keys: [UInt16] = [Self.control, 0x38, 0x153]
+        keys.forEach { connection?.key($0, down: true) }
+        keys.reversed().forEach { connection?.key($0, down: false) }
+    }
+}
+
+struct RDPContainer: NSViewRepresentable {
+    let screen: RDPScreen
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ box: NSView, context: Context) {
+        guard screen.view.superview !== box else { return }
+        box.subviews.forEach { $0.removeFromSuperview() }
+        screen.view.frame = box.bounds
+        screen.view.autoresizingMask = [.width, .height]
+        box.addSubview(screen.view)
+        DispatchQueue.main.async { self.screen.focus() }
+    }
+}
+
+/// The Windows keyboard layout that matches the Mac's, so keys land where they're printed.
+enum KeyboardLayout {
+    private static let known: [(String, UInt32)] = [
+        ("USInternational", 0x20409), ("ABC-AZERTY", 0x40C), ("ABC-QWERTZ", 0x407), ("US", 0x409), ("ABC", 0x409),
+        ("Australian", 0x409), ("British", 0x809), ("Irish", 0x1809), ("Canadian", 0x1009), ("Dutch", 0x413), ("Belgian", 0x813),
+        ("SwissFrench", 0x100C), ("SwissGerman", 0x807), ("Austrian", 0xC07), ("German", 0x407), ("French", 0x40C),
+        ("Italian", 0x410), ("Spanish", 0x40A), ("Portuguese", 0x816), ("Brazilian", 0x416), ("Danish", 0x406), ("Norwegian", 0x414),
+        ("Swedish", 0x41D), ("Finnish", 0x40B), ("Polish", 0x415), ("Czech", 0x405), ("Hungarian", 0x40E), ("Turkish", 0x41F),
+    ]
+
+    @MainActor static var current: UInt32 {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return 0x409 }
+        let id = (Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String).split(separator: ".").last.map(String.init) ?? ""
+        return known.first { id.hasPrefix($0.0) }?.1 ?? 0x409
+    }
+}

@@ -29,7 +29,8 @@ final class Launch {
             let library = try Library(path: Self.file, vault: Self.vault)
             try? library.removeUnusedPasswords()
             let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
-            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) })
+            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) },
+                             certificates: .success(RefuseAllCertificates()))
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -78,13 +79,17 @@ final class AppModel {
     /// The item whose host key the user wants to forget.
     var forgetting: Item?
     private(set) var ssh: [String: SSHSession] = [:]
+    private(set) var rdp: [String: RDPSession] = [:]
     /// Goes up when a host key is trusted or forgotten, to refresh the properties panel.
     private var hostKeyChanges = 0
     /// If the approved keys can't be read, no SSH connection is made at all.
     private let hostKeys: Result<HostKeyStore, any Error>
+    /// The same for certificates and remote desktops.
+    private let certificates: Result<any CertificateRules, any Error>
     private var quick: [String: Item] = [:]
 
-    init(library: Library, hostKeys: Result<HostKeyStore, any Error>) {
+    init(library: Library, hostKeys: Result<HostKeyStore, any Error>, certificates: Result<any CertificateRules, any Error>) {
+        self.certificates = certificates
         self.library = library
         self.hostKeys = hostKeys
         applyBackupSettings()
@@ -122,17 +127,61 @@ final class AppModel {
     }
 
     private func start(_ item: Item) {
-        if item.kind == .ssh, ssh[item.id] == nil {
-            do {
+        do {
+            if item.kind == .ssh, ssh[item.id] == nil {
                 let session = try makeSession(item)
                 ssh[item.id] = session
                 session.start()
-            } catch {
-                notice = Notice(title: "No SSH connection was made", text: userMessage(error))
-                return
+            } else if item.kind == .rdp, rdp[item.id] == nil {
+                let session = try makeRDPSession(item)
+                rdp[item.id] = session
+                layout.open(item.id) // first, so the desktop gets the size of the tab
+                session.start()
             }
+        } catch {
+            notice = Notice(title: "No connection was made", text: userMessage(error))
+            return
         }
         layout.open(item.id)
+    }
+
+    private func makeRDPSession(_ item: Item) throws -> RDPSession {
+        let id = item.id, isSaved = library[id] != nil
+        let settings = isSaved ? try library.effective(for: id) : item.own
+        guard (settings[.tunnel] ?? "").isEmpty else {
+            throw ConnectionProblem(message: "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
+        }
+        guard ["", "never"].contains(settings[.gatewayUsage] ?? "") else {
+            // Never connect directly instead: that could be another machine entirely.
+            throw ConnectionProblem(message: "\(item.name) is set to use a gateway. Fairlead can't do that yet.")
+        }
+        // A stricter setting that can't be kept must stop the connection, not be ignored.
+        guard item.minTls != .tls13, ["", "off"].contains(settings[.credentialProtection] ?? "") else {
+            throw ConnectionProblem(message: "\(item.name) asks for \(item.minTls == .tls13 ? "TLS 1.3 only" : "credential protection"), which Fairlead can't enforce yet.")
+        }
+        var options = RDPOptions(host: item.host, port: item.port)
+        options.username = settings[.username] ?? ""
+        options.domain = settings[.domain] ?? ""
+        options.allowWithoutNLA = !item.nlaRequired
+        options.allowTLS10 = item.minTls == .tls10
+        options.playsSound = settings[.sound] == "local"
+        options.sharesPrinters = settings[.printers] == "on"
+        options.sharesSmartCards = settings[.smartCards] == "on"
+        let session = RDPSession(
+            id: id, name: item.name, options: options, certificates: try certificates.get(),
+            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            savePassword: isSaved ? { [library] password in
+                if let item = library[id] { try library.save(item, password: .set(password)) }
+            } : nil)
+        session.screen.view.sendsKeyCombinations = settings[.keyCombinations] == "on"
+        return session
+    }
+
+    /// The first remote desktop that needs a decision about its certificate.
+    var certificateRequest: RDPSession? {
+        layout.openTabs.compactMap { rdp[$0] }.first {
+            switch $0.phase { case .unknownCertificate, .changedCertificate: true; default: false }
+        }
     }
 
     private func makeSession(_ item: Item) throws -> SSHSession {
@@ -176,20 +225,22 @@ final class AppModel {
 
     func closeSession(_ id: String) {
         ssh.removeValue(forKey: id)?.stop()
+        rdp.removeValue(forKey: id)?.stop()
         quick[id] = nil
         layout.close(id)
     }
 
     /// Starts over: with the item's current settings, and a new look at the host key.
     func reconnectActive() {
-        guard let id = layout.activeTab, let item = sessionItem(id), item.kind == .ssh else { return }
+        guard let id = layout.activeTab, let item = sessionItem(id) else { return }
         ssh.removeValue(forKey: id)?.stop()
+        rdp.removeValue(forKey: id)?.stop()
         start(item)
     }
 
-    var canReconnect: Bool { layout.activeTab.flatMap { ssh[$0] } != nil }
-    var connectedCount: Int { ssh.values.count { $0.phase == .connected } }
-    func stopAll() { ssh.values.forEach { $0.stop() } }
+    var canReconnect: Bool { layout.activeTab != nil }
+    var connectedCount: Int { ssh.values.count { $0.phase == .connected } + rdp.values.count(where: \.isLive) }
+    func stopAll() { ssh.values.forEach { $0.stop() }; rdp.values.forEach { $0.stop() } }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
         guard let target = parseQuickConnect(text: text) else { return false }

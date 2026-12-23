@@ -23,7 +23,17 @@ let package = Package(
             path: "Generated/FairleadCore",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-        .target(name: "FairleadKit", dependencies: ["FairleadCore"]),
+        // Needs Generated/rdp from Scripts/build-rdp.sh.
+        .target(
+            name: "FairleadRDP",
+            cSettings: [.unsafeFlags(["include", "include/freerdp3", "include/winpr3"].flatMap { ["-isystem", "\(Context.packageDirectory)/Generated/rdp/\($0)"] })],
+            linkerSettings: [
+                .unsafeFlags(["-L\(Context.packageDirectory)/Generated/rdp/lib"]),
+                .linkedLibrary("freerdp-client3"), .linkedLibrary("freerdp3"), .linkedLibrary("winpr3"),
+                .linkedLibrary("ssl"), .linkedLibrary("crypto"), .linkedLibrary("cups"),
+            ] + ["CoreServices", "IOKit", "CoreAudio", "AudioToolbox", "AVFoundation", "VideoToolbox", "CoreMedia", "CoreVideo"].map { .linkedFramework($0) }
+        ),
+        .target(name: "FairleadKit", dependencies: ["FairleadCore", "FairleadRDP"]),
         .executableTarget(name: "fairlead-askpass", path: "Sources/FairleadAskpass"),
         .executableTarget(name: "Fairlead", dependencies: ["FairleadKit", "SwiftTerm", "fairlead-askpass"]),
         .testTarget(name: "FairleadKitTests", dependencies: ["FairleadKit", "fairlead-askpass"]),
