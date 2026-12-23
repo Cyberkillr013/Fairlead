@@ -1,0 +1,171 @@
+// Fairlead's own small interface to RDP. Nothing from FreeRDP appears here.
+//
+// One `fairlead_rdp` is one connection attempt: create, connect once, disconnect, free.
+// Every callback runs on that connection's private thread, one at a time, and pointers
+// passed to a callback are valid only until it returns. See docs/rdp.md.
+#ifndef FAIRLEAD_RDP_H
+#define FAIRLEAD_RDP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct fairlead_rdp fairlead_rdp;
+
+typedef enum {
+	FAIRLEAD_RDP_OK = 0,
+	FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT = 1,
+	FAIRLEAD_RDP_ERROR_INTERNAL = 2,
+	FAIRLEAD_RDP_ERROR_CANCELLED = 3,           // fairlead_rdp_disconnect or _free was called
+	FAIRLEAD_RDP_ERROR_HOST_NOT_FOUND = 4,
+	FAIRLEAD_RDP_ERROR_UNREACHABLE = 5,
+	FAIRLEAD_RDP_ERROR_TIMEOUT = 6,
+	FAIRLEAD_RDP_ERROR_SECURITY_REFUSED = 7,    // server does not offer the required security
+	FAIRLEAD_RDP_ERROR_TLS = 8,                 // encryption could not be set up (e.g. only old TLS)
+	FAIRLEAD_RDP_ERROR_CERTIFICATE_REFUSED = 9, // decide() did not return ACCEPT_ONCE
+	FAIRLEAD_RDP_ERROR_LOGIN = 10,              // wrong password, locked account, ...
+	FAIRLEAD_RDP_ERROR_REDIRECT_REFUSED = 11,   // server wanted to send us to another computer
+	FAIRLEAD_RDP_ERROR_CONNECTION_LOST = 12,
+	FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER = 13,    // logged off, idle limit, session taken over, ...
+} fairlead_rdp_error;
+
+typedef enum {
+	FAIRLEAD_RDP_STATE_CONNECTING = 1,
+	FAIRLEAD_RDP_STATE_AUTHENTICATING = 2, // certificate accepted, logging in
+	FAIRLEAD_RDP_STATE_CONNECTED = 3,
+	FAIRLEAD_RDP_STATE_CLOSED = 4, // always sent exactly once, and always the last callback
+} fairlead_rdp_state;
+
+// What decide() may answer. Anything that is not exactly ACCEPT_ONCE refuses.
+enum {
+	FAIRLEAD_RDP_CERT_REFUSE = 0,
+	FAIRLEAD_RDP_CERT_ACCEPT_ONCE = 1, // for this connection only; nothing is remembered
+};
+
+// Problems seen in a certificate. No flags does NOT mean "trusted": whether a known
+// authority issued it is not checked here, so a clean certificate can still be an
+// attacker's. Compare the certificate with the one saved for this host.
+enum {
+	FAIRLEAD_RDP_CERT_FLAG_HOST_MISMATCH = 1u << 0,
+	FAIRLEAD_RDP_CERT_FLAG_EXPIRED = 1u << 1,
+	FAIRLEAD_RDP_CERT_FLAG_NOT_YET_VALID = 1u << 2,
+	FAIRLEAD_RDP_CERT_FLAG_SELF_SIGNED = 1u << 3, // normal for Windows computers
+};
+
+typedef enum {
+	FAIRLEAD_RDP_CURSOR_DEFAULT = 0,
+	FAIRLEAD_RDP_CURSOR_HIDDEN = 1,
+	FAIRLEAD_RDP_CURSOR_IMAGE = 2,
+} fairlead_rdp_cursor_kind;
+
+typedef struct {
+	const uint8_t *pixels; // the whole desktop; B, G, R, unused. The 4th byte is not alpha.
+	uint32_t width, height, stride;
+	uint32_t dirty_x, dirty_y, dirty_width, dirty_height; // always inside the desktop
+} fairlead_rdp_frame;
+
+typedef struct {
+	fairlead_rdp_cursor_kind kind;
+	const uint8_t *pixels; // B, G, R, A (not premultiplied), stride = width * 4; NULL unless IMAGE
+	uint32_t width, height, hotspot_x, hotspot_y;
+} fairlead_rdp_cursor;
+
+typedef struct {
+	// Called for EVERY certificate, before any user name or password is sent. May block
+	// while the user is asked; the connect timeout is paused meanwhile. After
+	// fairlead_rdp_disconnect the answer is ignored, but decide() must still return.
+	// NULL = every certificate is refused.
+	int (*decide)(void *ctx, const char *host, uint16_t port, const uint8_t *der,
+	              size_t der_len, uint32_t flags);
+	// `message` is readable English, or "" when there is nothing to say.
+	void (*state)(void *ctx, fairlead_rdp_state state, fairlead_rdp_error error,
+	              const char *message);
+	void (*frame)(void *ctx, const fairlead_rdp_frame *frame);
+	void (*resize)(void *ctx, uint32_t width, uint32_t height);
+	void (*cursor)(void *ctx, const fairlead_rdp_cursor *cursor);
+} fairlead_rdp_callbacks;
+
+// Zero-initialise, then fill in. Every zero is the safe choice. Strings are copied.
+typedef struct {
+	const char *host; // name or IP address
+	uint16_t port;    // 0 = 3389
+	const char *username;
+	const char *domain; // may be NULL
+	uint32_t width, height;       // 0 = 1280 x 800
+	uint32_t scale_percent;       // 0 = 100
+	uint32_t keyboard_layout;     // Windows layout id, 0 = US (0x409)
+	uint32_t connect_timeout_ms;  // 0 = 30000
+
+	// Weaker security, only for a server that cannot do better, after warning the user.
+	bool allow_no_nla; // accept TLS without Network Level Authentication
+	bool allow_tls10;  // accept TLS 1.0 and 1.1, and the weak ciphers they need
+
+	// Sharing with the server; all off by default.
+	bool play_audio;
+	bool share_printers;
+	bool share_smartcards;
+	const char *share_folder;      // full path of one folder, NULL = none
+	const char *share_folder_name; // name shown on the server, NULL = "Mac"
+	// TODO(milestone 6): clipboard. The channel is compiled in but never enabled.
+} fairlead_rdp_options;
+
+// NULL on failure, with the reason in *error (which may be NULL).
+fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
+                                  const fairlead_rdp_callbacks *callbacks, void *ctx,
+                                  fairlead_rdp_error *error);
+
+// Starts connecting in the background; can be called once. The password (UTF-8, no
+// terminator needed) is copied before this returns, so the caller can wipe its own copy.
+// If this returns an error, no callback will ever be called.
+fairlead_rdp_error fairlead_rdp_connect(fairlead_rdp *rdp, const char *password,
+                                        size_t password_len);
+
+// Asks the connection to end. Returns at once; STATE_CLOSED follows. Safe at any time and
+// from any thread, repeatedly.
+void fairlead_rdp_disconnect(fairlead_rdp *rdp);
+
+// Disconnects, waits for the connection's thread, and frees everything. No callback runs
+// after this returns. It waits for a running callback, so do not call it from the main
+// thread while decide() waits for the main thread. Calling it inside a callback is fine;
+// then the memory is freed when the thread ends. NULL is ignored.
+void fairlead_rdp_free(fairlead_rdp *rdp);
+
+// Input. Safe from any thread; ignored while not connected.
+typedef enum {
+	FAIRLEAD_RDP_BUTTON_LEFT = 0,
+	FAIRLEAD_RDP_BUTTON_RIGHT = 1,
+	FAIRLEAD_RDP_BUTTON_MIDDLE = 2,
+	FAIRLEAD_RDP_BUTTON_BACK = 3,
+	FAIRLEAD_RDP_BUTTON_FORWARD = 4,
+} fairlead_rdp_button;
+
+void fairlead_rdp_mouse_move(fairlead_rdp *rdp, uint32_t x, uint32_t y);
+void fairlead_rdp_mouse_button(fairlead_rdp *rdp, fairlead_rdp_button button, bool down,
+                               uint32_t x, uint32_t y);
+// 120 = one notch. Positive is up / right.
+void fairlead_rdp_scroll(fairlead_rdp *rdp, int32_t vertical, int32_t horizontal);
+// Set 1 scancode, plus 0x100 for extended keys.
+void fairlead_rdp_key(fairlead_rdp *rdp, uint16_t scancode, bool down, bool repeat);
+// One UTF-16 unit; send a surrogate pair as two calls.
+void fairlead_rdp_unicode(fairlead_rdp *rdp, uint16_t utf16_unit, bool down);
+// Call when the view gets keyboard focus, so lock keys match and no key stays stuck.
+void fairlead_rdp_focus(fairlead_rdp *rdp, bool caps_lock, bool num_lock);
+// Scancode for an NSEvent.keyCode, or 0 if there is none.
+uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code);
+
+// Asks the server for a new desktop size. The last request wins; resize() reports what
+// the server really did. Servers without display control ignore it.
+void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t height,
+                               uint32_t scale_percent);
+
+// Short English text for an error; never NULL.
+const char *fairlead_rdp_error_text(fairlead_rdp_error error);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
