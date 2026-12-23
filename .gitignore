@@ -1,0 +1,34 @@
+# Build output
+.build/
+build/
+target/
+dist/
+*.app/
+*.dSYM/
+DerivedData/
+xcuserdata/
+.swiftpm/
+
+# Connection files: may contain hosts and encrypted passwords
+confCons*.xml
+confCons*.xml.*
+*.confcons
+# Hand-written fake files used by tests live here and only here
+!Tests/Fixtures/fake-*.xml
+
+# Keys, certificates and secrets
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.keychain*
+id_rsa*
+id_ed25519*
+id_ecdsa*
+known_hosts*
+.env
+.env.*
+
+.DS_Store

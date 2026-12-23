@@ -1,0 +1,194 @@
+import SwiftUI
+import FairleadModel
+
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(GlassTint.key) private var tint = GlassTint.standard
+    @AppStorage("sidebarWidth") private var sidebarWidth = 280.0
+    @AppStorage("propertiesHeight") private var propertiesHeight = 290.0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if model.sidebarVisible {
+                sidebar.frame(width: sidebarWidth).transition(.move(edge: .leading).combined(with: .opacity))
+                ResizeHandle(axis: .horizontal, value: $sidebarWidth, range: 220...440)
+            }
+            VStack(spacing: Metrics.gap) {
+                ToolbarRow()
+                SessionArea()
+            }
+            .padding([.top, .trailing, .bottom], Metrics.gap)
+            .padding(.leading, model.sidebarVisible ? 0 : Metrics.gap)
+        }
+        .background { WindowGlass(tint: tint) }
+        .background { TransparentWindow() }
+        .ignoresSafeArea()
+        .tint(.accentTeal)
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            SidebarHeader()
+            ConnectionTree()
+            ResizeHandle(axis: .vertical, value: $propertiesHeight, range: 160...460, inverted: true)
+                .overlay { Divider() }
+            PropertiesPanel().frame(height: propertiesHeight)
+        }
+    }
+}
+
+struct SidebarHeader: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 8) {
+            HStack {
+                Spacer()
+                IconButton("Hide Sidebar", "sidebar.left") { model.toggleSidebar() }
+            }
+            .frame(height: 32)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search name or host", text: $model.query)
+                    .textFieldStyle(.plain).focused($searching)
+                    .onExitCommand { model.query = "" }
+                if !model.query.isEmpty {
+                    Button("Clear Search", systemImage: "xmark.circle.fill") { model.query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 11).frame(height: 30)
+            .controlGlass()
+            Picker("Show", selection: $model.favoritesOnly) {
+                Text("All").tag(false)
+                Text("Favorites").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+        }
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+        .onChange(of: model.focusRequest) { _, request in
+            guard request == .search else { return }
+            model.sidebarVisible = true
+            searching = true
+            model.focusRequest = nil
+        }
+    }
+}
+
+struct ToolbarRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 10) {
+                if !model.sidebarVisible {
+                    IconButton("Show Sidebar", "sidebar.left") { model.toggleSidebar() }
+                        .padding(3).controlGlass()
+                        .padding(.leading, 72) // room for the window buttons
+                }
+                HStack(spacing: 0) {
+                    IconButton("New Connection (arrives in milestone 2)", "plus") {}.disabled(true)
+                    IconButton("New Folder (arrives in milestone 2)", "folder.badge.plus") {}.disabled(true)
+                    IconButton("Import confCons.xml (arrives in milestone 4)", "square.and.arrow.down") {}.disabled(true)
+                }
+                .padding(3).controlGlass()
+                Spacer(minLength: 0)
+                QuickConnectBar().frame(maxWidth: 480)
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    IconButton(model.layout.isSplit ? "Merge Panes" : "Split Side by Side", "rectangle.split.2x1") { model.toggleSplit() }
+                        .disabled(!model.layout.canSplit)
+                    IconButton("Disconnect", "power") { model.closeActive() }
+                        .disabled(model.layout.activeTab == nil)
+                }
+                .padding(3).controlGlass()
+            }
+        }
+        .frame(height: 38)
+    }
+}
+
+struct QuickConnectBar: View {
+    @Environment(AppModel.self) private var model
+    @ViewState private var text = ""
+    @ViewState private var kind = ItemKind.ssh
+    @ViewState private var invalid = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Picker("Protocol", selection: $kind) {
+                Text("RDP").tag(ItemKind.rdp)
+                Text("SSH").tag(ItemKind.ssh)
+            }
+            .labelsHidden().buttonStyle(.borderless).fixedSize()
+            TextField("Quick connect: user@host", text: $text)
+                .textFieldStyle(.plain).focused($focused).onSubmit(go)
+                .onChange(of: text) { invalid = false }
+            Button("Connect", action: go).buttonStyle(.glass).disabled(text.isEmpty)
+        }
+        .padding(.leading, 10).padding(.trailing, 5).frame(height: 36)
+        .controlGlass()
+        .popover(isPresented: $invalid, arrowEdge: .bottom) {
+            Text("That isn't a valid host name or address.").padding(12)
+        }
+        .onChange(of: model.focusRequest) { _, request in
+            guard request == .quickConnect else { return }
+            focused = true
+            model.focusRequest = nil
+        }
+    }
+
+    private func go() {
+        if model.quickConnect(text, kind: kind) { text = "" } else { invalid = true }
+    }
+}
+
+struct IconButton: View {
+    let title: String, symbol: String, action: () -> Void
+    @ViewState private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ title: String, _ symbol: String, action: @escaping () -> Void) {
+        self.title = title; self.symbol = symbol; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .frame(width: 34, height: 30)
+                .background(.primary.opacity(hovering && enabled ? 0.1 : 0), in: .capsule)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain).opacity(enabled ? 1 : 0.4)
+        .onHover { hovering = $0 }
+        .help(title).accessibilityLabel(title)
+    }
+}
+
+/// An invisible strip that resizes what is next to it.
+struct ResizeHandle: View {
+    let axis: Axis
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var inverted = false
+    @ViewState private var start: Double?
+
+    var body: some View {
+        Color.clear
+            .frame(width: axis == .horizontal ? Metrics.gap : nil, height: axis == .vertical ? Metrics.gap : nil)
+            .contentShape(.rect)
+            .pointerStyle(axis == .horizontal ? .columnResize : .rowResize)
+            .gesture(DragGesture(coordinateSpace: .global)
+                .onChanged { drag in
+                    let from = start ?? value
+                    start = from
+                    let delta = axis == .horizontal ? drag.translation.width : drag.translation.height
+                    value = min(max(from + (inverted ? -delta : delta), range.lowerBound), range.upperBound)
+                }
+                .onEnded { _ in start = nil })
+            .accessibilityHidden(true)
+    }
+}

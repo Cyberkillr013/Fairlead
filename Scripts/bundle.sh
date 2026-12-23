@@ -1,0 +1,23 @@
+#!/bin/bash
+# Builds dist/Fairlead.app. Needs only Apple's Command Line Tools.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+swift build -c release --product Fairlead
+bin="$(swift build -c release --show-bin-path)/Fairlead"
+app="dist/Fairlead.app"
+
+mkdir -p dist build
+swift Scripts/make-icon.swift build/AppIcon.iconset
+iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin" "$app/Contents/MacOS/Fairlead"
+cp Resources/Info.plist "$app/Contents/Info.plist"
+cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+
+# Ad-hoc signature with the hardened runtime. Distribution needs a Developer ID.
+codesign --force --options runtime --sign - "$app"
+codesign --verify --strict "$app"
+echo "Built $app"
