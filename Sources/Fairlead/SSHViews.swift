@@ -66,7 +66,8 @@ struct PasswordPrompt: View {
                 .font(.headline)
             if !question.question.isAccountPassword {
                 // The server or ssh wrote this, so it is shown as a quote.
-                Text(question.question.text).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                // ssh knows the server by our own fixed name; show the real one.
+                Text(question.question.text.replacing(hostKeyAlias(), with: session.target.host)).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Group {
                 if question.question.isSecret {
