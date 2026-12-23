@@ -7,6 +7,7 @@ public struct RDPOptions: Sendable {
     public var username = "", domain = ""
     public var width: UInt32 = 1280, height: UInt32 = 800, scalePercent: UInt32 = 100
     public var keyboardLayout: UInt32 = 0
+    public var timeoutSeconds: UInt32 = 30
     /// Security exceptions, per connection.
     public var allowWithoutNLA = false, allowTLS10 = false
     public var playsSound = false, sharesPrinters = false, sharesSmartCards = false
@@ -153,6 +154,7 @@ public final class RDPConnection: @unchecked Sendable {
                     o.domain = options.domain.isEmpty ? nil : domain
                     o.width = options.width; o.height = options.height; o.scale_percent = options.scalePercent
                     o.keyboard_layout = options.keyboardLayout
+                    o.connect_timeout_ms = options.timeoutSeconds * 1000
                     o.allow_no_nla = options.allowWithoutNLA; o.allow_tls10 = options.allowTLS10
                     o.play_audio = options.playsSound; o.share_printers = options.sharesPrinters; o.share_smartcards = options.sharesSmartCards
                     return fairlead_rdp_create(&o, &callbacks, context, &error)

@@ -42,7 +42,7 @@ struct Editor: View {
                 switch page {
                 case .connection: general; signIn
                 case .session: review; groups(["Display", "Performance", "Sharing", "Session", "SSH", "Tunnel"])
-                case .more: details; groups(["Gateway", "Appearance"])
+                case .more: details; groups(["Gateway", "External tools", "Appearance"])
                 case .security: security
                 }
             }
@@ -128,6 +128,8 @@ struct Editor: View {
                                     hasSaved: original.own[field] == PasswordMode.saved, inherited: "\(field.display(inherited(field).value)), \(source(field))")
                     case .tunnel:
                         InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field), options: tunnels)
+                    case .toolBefore, .toolAfter, .toolMain:
+                        InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field), options: tools(field))
                     default:
                         InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field))
                     }
@@ -140,6 +142,13 @@ struct Editor: View {
         var list = [(value: "", title: "Nothing, connect directly")]
         if item.own[.tunnel] == Field.missingTunnel { list.append((Field.missingTunnel, "Deleted connection")) }
         return list + model.library.items.filter { $0.kind == .ssh && $0.id != original.id }.map { ($0.id, $0.name) }
+    }
+
+    /// The tools from Settings, plus a chosen one that isn't set up on this Mac.
+    private func tools(_ field: Field) -> [(value: String, title: String)] {
+        let names = model.tools.store.tools.map(\.name)
+        let missing = Set([item.own[field] ?? "", inherited(field).value]).subtracting(names + [""])
+        return [("", "None")] + names.map { ($0, $0) } + missing.sorted().map { ($0, "\($0) (not set up on this Mac)") }
     }
 
     private var details: some View {

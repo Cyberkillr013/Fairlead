@@ -17,6 +17,7 @@ struct MainView: View {
             VStack(spacing: Metrics.gap) {
                 ToolbarRow()
                 SessionArea()
+                if model.showsLog { LogPanel().transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
         }
         .padding(Metrics.gap)
@@ -27,6 +28,7 @@ struct MainView: View {
         .sheet(item: $model.editing) { Editor($0) }
         .sheet(isPresented: $model.showsBackups) { BackupsView() }
         .sheet(isPresented: $model.showsImport) { ImportView() }
+        .modifier(ConfirmClosingAlert(model: model))
         .sheet(item: $model.forgetting) { ForgetKeyDialog(item: $0) }
         .sheet(item: Binding(get: { model.hostKeyRequest }, set: { _ in })) {
             HostKeyDialog(session: $0)
@@ -150,7 +152,8 @@ struct ToolbarRow: View {
 struct QuickConnectBar: View {
     @Environment(AppModel.self) private var model
     @ViewState private var text = ""
-    @ViewState private var kind = ItemKind.rdp
+    @ViewState private var kind = Setting.quickConnectKind.value.kind
+    @AppStorage(Setting.quickConnectKind) private var usualKind
     @ViewState private var invalid = false
     @FocusState private var focused: Bool
 
@@ -171,6 +174,7 @@ struct QuickConnectBar: View {
         .popover(isPresented: $invalid, arrowEdge: .bottom) {
             Text("That isn't a valid host name or address.").padding(12)
         }
+        .onChange(of: usualKind) { kind = usualKind.kind }
         .onChange(of: model.focusRequest) { _, request in
             guard request == .quickConnect else { return }
             focused = true

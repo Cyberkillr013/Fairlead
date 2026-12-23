@@ -29,7 +29,8 @@ final class Launch {
             let library = try Library(path: Self.file, vault: Self.vault)
             let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
             model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) },
-                             certificates: Result { try CertificateStore.open(path: keys.replacing("ssh-host-keys.json", with: "rdp-certificates.json")) })
+                             certificates: Result { try CertificateStore.open(path: keys.replacing("ssh-host-keys.json", with: "rdp-certificates.json")) },
+                             folder: URL(filePath: Self.file).deletingLastPathComponent(), signIn: DefaultSignIn(vault: Self.vault))
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -77,6 +78,12 @@ final class AppModel {
     var showsImport = false
     /// The item whose host key the user wants to forget.
     var forgetting: Item?
+    /// The session the user wants to close, while asking whether to.
+    var closing: Item?
+    var showsLog = false
+    let log: ActivityLog
+    let tools: ToolRunner
+    let signIn: DefaultSignIn
     private(set) var ssh: [String: SSHSession] = [:]
     private(set) var rdp: [String: RDPSession] = [:]
     /// Goes up when a key or certificate is trusted or forgotten, to refresh the properties panel.
@@ -87,10 +94,14 @@ final class AppModel {
     private let certificates: Result<CertificateStore, any Error>
     private var quick: [String: Item] = [:]
 
-    init(library: Library, hostKeys: Result<HostKeyStore, any Error>, certificates: Result<CertificateStore, any Error>) {
-        self.certificates = certificates
+    init(library: Library, hostKeys: Result<HostKeyStore, any Error>, certificates: Result<CertificateStore, any Error>,
+         folder: URL, signIn: DefaultSignIn) {
         self.library = library
         self.hostKeys = hostKeys
+        self.certificates = certificates
+        self.signIn = signIn
+        log = ActivityLog(file: LogFile(path: folder.appending(path: "activity.log").path))
+        tools = ToolRunner(store: ToolStore(path: folder.appending(path: "external-tools.json").path), log: log)
         // Only with the right backup folder in place, or passwords that backups still need would go.
         if applyBackupSettings() { try? library.removeUnusedPasswords() }
         selection = library.items.first?.id
@@ -103,13 +114,14 @@ final class AppModel {
 
     /// A saved connection, or a one-off from Quick connect.
     func sessionItem(_ id: String) -> Item? { library[id] ?? quick[id] }
+    func isQuick(_ id: String) -> Bool { quick[id] != nil }
 
     func markReviewed(_ ids: [String]) {
         attempt("Couldn't turn these on") { for id in Set(ids) { try library.markReviewed(id) } }
     }
 
     func wake(_ item: Item) {
-        attempt("Couldn't wake \(item.name)") { try WakeOnLAN.send(to: item.macAddress) }
+        if attempt("Couldn't wake \(item.name)", { try WakeOnLAN.send(to: item.macAddress) }) { log.add(.woken(.init(item))) }
     }
 
     /// Runs a change and shows a message if it is refused. Returns whether it worked.
@@ -117,6 +129,7 @@ final class AppModel {
     func attempt(_ title: String, _ change: () throws -> Void) -> Bool {
         do { try change(); return true } catch {
             notice = Notice(title: title, text: userMessage(error))
+            log.add(.changeRefused)
             return false
         }
     }
@@ -127,6 +140,7 @@ final class AppModel {
     }
 
     private func start(_ item: Item) {
+        guard toolsReady(for: item) else { return } // comes back here once they are done
         do {
             if item.kind == .ssh, ssh[item.id] == nil {
                 let session = try makeSession(item)
@@ -135,19 +149,20 @@ final class AppModel {
             } else if item.kind == .rdp, rdp[item.id] == nil {
                 let session = try makeRDPSession(item)
                 rdp[item.id] = session
-                layout.open(item.id) // first, so the desktop gets the size of the tab
+                openTab(item.id) // first, so the desktop gets the size of the tab
                 session.start()
             }
         } catch {
             notice = Notice(title: "No connection was made", text: userMessage(error))
+            log.add(.connectionFailed(.init(item)))
             return
         }
-        layout.open(item.id)
+        openTab(item.id)
     }
 
     private func makeRDPSession(_ item: Item) throws -> RDPSession {
         let id = item.id, isSaved = library[id] != nil
-        let settings = isSaved ? try library.effective(for: id) : item.own
+        let settings = try connectionSettings(item)
         guard (settings[.tunnel] ?? "").isEmpty else {
             throw ConnectionProblem(message: "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
         }
@@ -162,14 +177,15 @@ final class AppModel {
         var options = RDPOptions(host: item.host, port: item.port)
         options.username = settings[.username] ?? ""
         options.domain = settings[.domain] ?? ""
+        options.timeoutSeconds = UInt32(clamping: Setting.connectionTimeout.value)
         options.allowWithoutNLA = !item.nlaRequired
         options.allowTLS10 = item.minTls == .tls10
         options.playsSound = settings[.sound] == "local"
         options.sharesPrinters = settings[.printers] == "on"
         options.sharesSmartCards = settings[.smartCards] == "on"
         let session = RDPSession(
-            id: id, name: item.name, options: options, certificates: certificates,
-            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
+            id: id, name: item.name, options: options, certificates: certificates, maxReconnects: Setting.rdpReconnectAttempts.value,
+            savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
             savePassword: isSaved ? { [library] password in
                 if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
             } : nil)
@@ -187,14 +203,15 @@ final class AppModel {
 
     private func makeSession(_ item: Item) throws -> SSHSession {
         let id = item.id, isSaved = library[id] != nil
-        // `effective` leaves out imported settings that nobody has reviewed yet.
-        let settings = isSaved ? try library.effective(for: id) : item.own
+        // This leaves out imported settings that nobody has reviewed yet.
+        let settings = try connectionSettings(item)
         let route = try library.route(through: settings[.tunnel], for: item.name)
         let tunnel = route.isEmpty ? nil : SSHTunnel(through: route, to: item.host, port: item.port, keys: try hostKeys.get(), helper: SSHSession.helper)
+        let options = addingTimeout(Setting.connectionTimeout.value, to: try sshOptionArguments(text: settings[.sshOptions] ?? ""))
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
-            options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel,
-            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
+            options: options, openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel,
+            savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
             savePassword: isSaved ? { [library] password in
                 if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
             } : nil)
@@ -223,6 +240,7 @@ final class AppModel {
         if item.kind == .rdp { try certificates.get().forget(host: item.host, port: item.port) }
         else { try hostKeys.get().forget(host: item.host, port: item.port) }
         trustChanges += 1
+        log.add(item.kind == .rdp ? .certificateForgotten(.init(item)) : .hostKeyForgotten(.init(item)))
     }
 
     func reveal(_ id: String) { selection = id; sidebarVisible = true }
@@ -230,13 +248,15 @@ final class AppModel {
     func closeSession(_ id: String) {
         ssh.removeValue(forKey: id)?.stop()
         rdp.removeValue(forKey: id)?.stop()
+        tools.cancel(id)
+        tools.finish(id)
         quick[id] = nil
         layout.close(id)
     }
 
     /// An open tab keeps its server when the item is edited. The item's password then
     /// belongs to another server, and the tab's password doesn't belong to the item.
-    private static func isUnchanged(_ item: Item, in library: Library) -> Bool {
+    static func isUnchanged(_ item: Item, in library: Library) -> Bool {
         guard let now = library[item.id] else { return false }
         return now.host == item.host && now.port == item.port && now.kind == item.kind
     }
@@ -252,11 +272,9 @@ final class AppModel {
     }
 
     var canReconnect: Bool { layout.activeTab != nil }
-    var connectedIDs: Set<String> {
-        Set(ssh.values.filter { $0.phase == .connected }.map(\.id) + rdp.values.filter { $0.phase == .connected }.map(\.id))
-    }
+    var connectedIDs: Set<String> { Set(sessionStages.filter { $0.value.stage == .connected }.keys) }
     var connectedCount: Int { connectedIDs.count }
-    func stopAll() { ssh.values.forEach { $0.stop() }; rdp.values.forEach { $0.stop() } }
+    func stopAll() { ssh.values.forEach { $0.stop() }; rdp.values.forEach { $0.stop() }; tools.finishAll() }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
         guard let target = parseQuickConnect(text: text) else { return false }
@@ -302,8 +320,10 @@ final class AppModel {
     /// Returns how many passwords the Keychain refused.
     func finishImport(_ plan: ImportPlan) throws -> Int {
         defer { reportBackupProblem() }
+        let before = library.items.count
         let refused = try library.importPlan(plan)
         if selection == nil { selection = library.items.first?.id }
+        log.add(.imported(connections: library.items.count - before, passwordsRefused: refused))
         return refused
     }
 
@@ -317,12 +337,15 @@ final class AppModel {
     func backUpNow() {
         if attempt("Couldn't back up", { try library.backUpNow() }) {
             notice = Notice(title: "Backed up", text: "This backup is kept until you delete it.")
+            log.add(.backedUp)
         }
     }
 
     func restore(_ name: String) -> Bool {
         defer { treeChanged() }
-        return attempt("Nothing was restored") { try library.restore(name) }
+        let worked = attempt("Nothing was restored") { try library.restore(name) }
+        log.add(worked ? .restored : .restoreFailed)
+        return worked
     }
 
     /// Checks every few minutes, so a Mac that sleeps a lot still gets its backups.
@@ -339,14 +362,16 @@ final class AppModel {
 
     /// Says once per launch that backups are failing, not on every edit.
     private func reportBackupProblem(_ text: String? = nil) {
-        guard let text = text ?? library.takeBackupProblem(), !reportedBackupProblem else { return }
+        guard let text = text ?? library.takeBackupProblem() else { return }
+        log.add(.backupFailed)
+        guard !reportedBackupProblem else { return }
         reportedBackupProblem = true
         notice = Notice(title: "Automatic backup failed", text: "\(text) Your changes are saved. Check the backup folder in Settings.")
     }
 
     func count(inside item: Item) -> Int { library.items.count { $0.id != item.id && library.isInside($0.id, item.id) } }
 
-    func closeActive() { if let id = layout.activeTab { closeSession(id) } }
+    func closeActive() { if let id = layout.activeTab { requestClose(id) } }
     func toggleSplit() { withAnimation(.snappy) { layout.toggleSplit() } }
     func toggleSidebar() { withAnimation(.snappy) { sidebarVisible.toggle() } }
 

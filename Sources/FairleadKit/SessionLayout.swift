@@ -20,9 +20,11 @@ public struct SessionLayout: Equatable, Sendable {
     }
 
     /// Opens a tab in the focused pane, or shows it where it already is.
-    public mutating func open(_ id: String) {
+    public mutating func open(_ id: String, nextToActive: Bool = false) {
         if let pane = panes.firstIndex(where: { $0.tabs.contains(id) }) {
             focused = pane
+        } else if nextToActive, let active = activeTab, let i = panes[focused].tabs.firstIndex(of: active) {
+            panes[focused].tabs.insert(id, at: i + 1)
         } else {
             panes[focused].tabs.append(id)
         }

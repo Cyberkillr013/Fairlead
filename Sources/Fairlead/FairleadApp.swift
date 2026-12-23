@@ -14,6 +14,7 @@ struct FairleadApp: App {
                     MainView().environment(model)
                         .onAppear { delegate.model = model }
                         .task { await model.runBackupSchedule() }
+                        .modifier(SettingsBehavior(model: model))
                         #if DEBUG
                         .task { await DebugSnapshot.runIfRequested(model) }
                         #endif
@@ -36,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let count = model?.connectedCount, count > 0 else { return .terminateNow }
+        guard let model, let count = model.countToConfirmQuitting else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = count == 1 ? "Quit and disconnect 1 session?" : "Quit and disconnect \(count) sessions?"
         alert.addButton(withTitle: "Quit")
@@ -96,6 +97,8 @@ struct FairleadCommands: Commands {
             Button("Find Connection") { model.focusRequest = .search }.keyboardShortcut("f")
         }
         CommandGroup(before: .sidebar) {
+            Button(model.showsLog ? "Hide Activity Log" : "Show Activity Log") { model.toggleLog() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
             Button(model.sidebarVisible ? "Hide Sidebar" : "Show Sidebar") { model.toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.control, .command])
         }
