@@ -55,8 +55,10 @@
 #define MAX_CHANNEL_MESSAGE (16u * 1024 * 1024)
 // A size request without an answer: when a newer one may follow, when it is repeated, and
 // how often it is sent before giving up. Servers drop requests that come at a bad moment.
+#ifndef SIZE_REPEAT_MS // the tests use shorter times
 #define SIZE_OVERTAKE_MS 1000
 #define SIZE_REPEAT_MS 3000
+#endif
 #define SIZE_ATTEMPTS 3
 // What a server may make the graphics pipeline keep, in pixels of 4 bytes: surfaces for three
 // of the largest desktops, and a cache a little above the 100 MB of MS-RDPEGFX. Every item
@@ -123,6 +125,7 @@ struct fairlead_rdp {
 	REGION16 painted;
 	bool complete;
 	bool picture_refused;
+	bool server_closes_channel; // while such a message is being handled
 	bool certificate_accepted, certificate_refused, redirect_refused, no_credentials;
 
 	// Everything below is guarded by `lock`.
@@ -185,6 +188,14 @@ static bool is_cancelled(fairlead_rdp *rdp)
 	const bool cancelled = rdp->cancelled || rdp->timed_out;
 	pthread_mutex_unlock(&rdp->lock);
 	return cancelled;
+}
+
+static bool is_connected(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool connected = rdp->connected;
+	pthread_mutex_unlock(&rdp->lock);
+	return connected;
 }
 
 static void report(fairlead_rdp *rdp, fairlead_rdp_state state, fairlead_rdp_error error,
@@ -1121,8 +1132,13 @@ static BOOL limit_channel_data(freerdp *instance, UINT16 channel, const BYTE *da
 		pthread_mutex_unlock(&rdp->lock);
 		return TRUE;
 	}
-	return ((context_t *)instance->context)
-	    ->receive_channel_data(instance, channel, data, size, flags, total);
+	// Command 4 of the channel that carries the dynamic ones: "close". Others may look the
+	// same, which only means that channel_disconnected is a bit more patient.
+	owner_of(instance->context)->server_closes_channel = size > 0 && data[0] >> 4 == 4;
+	const BOOL ok = ((context_t *)instance->context)
+	                    ->receive_channel_data(instance, channel, data, size, flags, total);
+	owner_of(instance->context)->server_closes_channel = false;
+	return ok;
 }
 
 // The only place a connection is opened, also for FreeRDP's own retries.
@@ -1190,6 +1206,11 @@ static void channel_disconnected(void *context, const ChannelDisconnectedEventAr
 	} else if (strcmp(event->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
 		rdp->clip = NULL;
 	} else {
+		// FreeRDP closes the graphics channel when the server sends something invalid there,
+		// for example a size of 0. The picture would then stand still for ever.
+		if (strcmp(event->name, RDPGFX_DVC_CHANNEL_NAME) == 0 && !rdp->server_closes_channel &&
+		    is_connected(rdp))
+			refuse_picture(context);
 		freerdp_client_OnChannelDisconnectedEventHandler(context, event);
 	}
 }

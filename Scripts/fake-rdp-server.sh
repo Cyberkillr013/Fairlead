@@ -10,9 +10,15 @@
 #   logoff | takeover  end the session properly
 #   redirect           try to send the client to another computer (must be refused)
 #   copy <text>        put text on the server's clipboard
+#   delay <ms>         time until a size request is answered (0)
+#   paint <ms>         time to fill the desktop after a new size (150)
+#   ignore <n>         drop the next n size requests
+#   size <w> <h>       change the desktop size unasked, any size
+#   display on|off     display control, for the next connections (on)
+#   graphics on|off    graphics pipeline as on Windows, for the next connections (on)
 #   quit
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n '2,14p' "$0" | cut -c3-; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,20p' "$0" | cut -c3-; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 rdp="$root/Generated/rdp"
 [ -f "$rdp/stamp" ] || { echo "Run Scripts/build-rdp.sh first" >&2; exit 1; }
