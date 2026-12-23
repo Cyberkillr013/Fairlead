@@ -1,21 +1,22 @@
 import SwiftUI
 import AppKit
 
-/// How much colour is laid into the glass. 0 is Apple's clear glass untouched.
+/// How much colour Fairlead adds to the glass. macOS already applies the tint the
+/// user chose in System Settings, so by default Fairlead adds none.
 enum GlassTint {
     static let key = "glassTint"
-    static let standard = 0.3
+    static let standard = 0.0
 }
 
-/// The pane of glass the whole window is made of. The window itself is
-/// transparent, so this shows whatever is behind the window.
-struct WindowGlass: NSViewRepresentable {
+/// A clear glass panel. The window itself is transparent and panels never sit on
+/// other glass, so each one refracts what is behind the window directly.
+struct GlassPanel: NSViewRepresentable {
     let tint: Double
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let view = NSGlassEffectView()
         view.style = .clear
-        view.cornerRadius = Metrics.windowRadius
+        view.cornerRadius = Metrics.panelRadius
         return view
     }
 
@@ -41,7 +42,7 @@ extension Color {
 }
 
 enum Metrics {
-    static let windowRadius: CGFloat = 26
+    static let panelRadius: CGFloat = 20
     static let gap: CGFloat = 8
 }
 
@@ -60,10 +61,28 @@ struct TransparentWindow: NSViewRepresentable {
             guard let window else { return }
             window.isOpaque = false
             window.backgroundColor = .clear
+            // Without this, clicks in the see-through gaps would land in the app behind.
+            window.ignoresMouseEvents = false
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.minSize = NSSize(width: 860, height: 560)
             window.tabbingMode = .disallowed
+            placeButtons()
+            for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didExitFullScreenNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(placeButtons), name: name, object: window)
+            }
+        }
+
+        /// Moves the close, minimise and zoom buttons clear of the panel's rounded
+        /// corner. AppKit puts them back on resize, hence the notifications.
+        @objc private func placeButtons() {
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+                guard let button = window.standardWindowButton(kind), let bar = button.superview else { continue }
+                let fromTop = 27 - button.frame.height / 2
+                button.setFrameOrigin(NSPoint(x: 22 + CGFloat(i) * 21,
+                                              y: bar.isFlipped ? fromTop : bar.bounds.height - fromTop - button.frame.height))
+            }
         }
     }
     func makeNSView(context: Context) -> Probe { Probe() }

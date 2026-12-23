@@ -15,7 +15,7 @@ struct ConnectionTree: NSViewRepresentable {
         tree.addTableColumn(column)
         tree.outlineTableColumn = column
         tree.headerView = nil
-        tree.style = .sourceList
+        tree.style = .inset // .sourceList brings its own backdrop and dims text
         tree.backgroundColor = .clear
         tree.rowHeight = 26
         tree.indentationPerLevel = 14
@@ -136,6 +136,8 @@ struct ConnectionTree: NSViewRepresentable {
             return cell
         }
 
+        func outlineView(_ view: NSOutlineView, rowViewForItem any: Any) -> NSTableRowView? { SelectionRow() }
+
         func outlineViewSelectionDidChange(_ notification: Notification) {
             guard !isUpdating, let tree else { return }
             model.selection = (tree.item(atRow: tree.selectedRow) as? Ref)?.id
@@ -181,6 +183,15 @@ struct ConnectionTree: NSViewRepresentable {
         }
     }
 
+    /// Draws its own selection, because the system one assumes an opaque sidebar.
+    final class SelectionRow: NSTableRowView {
+        override var isEmphasized: Bool { get { false } set {} }
+        override func drawSelection(in dirtyRect: NSRect) {
+            NSColor.controlTextColor.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: 9, yRadius: 9).fill()
+        }
+    }
+
     final class RowView: NSTableCellView {
         private let badges = NSStackView()
 
@@ -213,6 +224,7 @@ struct ConnectionTree: NSViewRepresentable {
             imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.kind.rawValue)
             imageView?.contentTintColor = .labelColor
             textField?.stringValue = item.name
+            textField?.textColor = .labelColor
             textField?.font = .systemFont(ofSize: 13, weight: item.kind == .folder ? .semibold : .medium)
             toolTip = item.host.isEmpty ? nil : item.host
             badges.arrangedSubviews.forEach { $0.removeFromSuperview() }

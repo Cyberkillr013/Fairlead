@@ -11,6 +11,9 @@ struct FairleadApp: App {
             MainView()
                 .environment(model)
                 .preferredColorScheme(appearance.scheme)
+                #if DEBUG
+                .task { await DebugSnapshot.runIfRequested(model) }
+                #endif
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)

@@ -41,7 +41,7 @@ struct SessionPane: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Session content is always opaque: glass stays on the controls.
-                .clipShape(.rect(cornerRadius: Metrics.windowRadius - Metrics.gap))
+                .clipShape(.rect(cornerRadius: Metrics.panelRadius))
             }
             .simultaneousGesture(TapGesture().onEnded { model.layout.focus(index) })
         }

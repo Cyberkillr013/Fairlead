@@ -17,10 +17,8 @@ struct MainView: View {
                 ToolbarRow()
                 SessionArea()
             }
-            .padding([.top, .trailing, .bottom], Metrics.gap)
-            .padding(.leading, model.sidebarVisible ? 0 : Metrics.gap)
         }
-        .background { WindowGlass(tint: tint) }
+        .padding(Metrics.gap)
         .background { TransparentWindow() }
         .ignoresSafeArea()
         .tint(.accentTeal)
@@ -34,6 +32,8 @@ struct MainView: View {
                 .overlay { Divider() }
             PropertiesPanel().frame(height: propertiesHeight)
         }
+        .background { GlassPanel(tint: tint) }
+        .clipShape(.rect(cornerRadius: Metrics.panelRadius))
     }
 }
 
@@ -60,12 +60,12 @@ struct SidebarHeader: View {
                 }
             }
             .padding(.horizontal, 11).frame(height: 30)
-            .controlGlass()
+            .background(.primary.opacity(0.09), in: .capsule) // a fill, not glass on glass
             Picker("Show", selection: $model.favoritesOnly) {
                 Text("All").tag(false)
                 Text("Favorites").tag(true)
             }
-            .pickerStyle(.segmented).labelsHidden()
+            .pickerStyle(.segmented).labelsHidden().buttonSizing(.flexible)
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
         .onChange(of: model.focusRequest) { _, request in
@@ -85,8 +85,9 @@ struct ToolbarRow: View {
             HStack(spacing: 10) {
                 if !model.sidebarVisible {
                     IconButton("Show Sidebar", "sidebar.left") { model.toggleSidebar() }
-                        .padding(3).controlGlass()
-                        .padding(.leading, 72) // room for the window buttons
+                        .padding(3)
+                        .padding(.leading, 72) // the glass also carries the window buttons
+                        .controlGlass()
                 }
                 HStack(spacing: 0) {
                     IconButton("New Connection (arrives in milestone 2)", "plus") {}.disabled(true)
