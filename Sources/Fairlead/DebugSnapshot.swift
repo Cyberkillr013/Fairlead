@@ -260,7 +260,7 @@ enum DebugSnapshot {
         if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-resized-picture.png")) }
         await shot("rdp-resized")
         session.screen.view.testInput()
-        await dropFiles(session, wait, shot)
+        await dropFiles(session)
         try? await Task.sleep(for: .seconds(1))
         server("drop")
         await wait("notices the lost connection") { if case .reconnecting = session.phase { true } else { false } }
@@ -304,7 +304,11 @@ enum DebugSnapshot {
     }
 
     /// Drops a folder and a larger file. The test script compares what the server got.
-    private static func dropFiles(_ session: RDPSession, _ wait: @MainActor (String, () -> Bool) async -> Void, _ shot: @MainActor (String) async -> Void) async {
+    private static func dropFiles(_ session: RDPSession) async {
+        func wait(_ what: String, _ done: () -> Bool) async {
+            for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
+            print(done() ? "ok: \(what)" : "FAILED: \(what), \(session.files.state)")
+        }
         let place = FileManager.default.temporaryDirectory.appending(path: "fairlead-drop-\(UUID())")
         defer { try? FileManager.default.removeItem(at: place) }
         let folder = place.appending(path: "Projekt Übersicht"), big = place.appending(path: "big.bin")
@@ -323,7 +327,7 @@ enum DebugSnapshot {
         let view = session.screen.view
         print(view.onFiles([folder, big], NSPoint(x: 200, y: 200)) ? "ok: takes dropped files" : "FAILED: doesn't take files")
         await wait("the server fetches the files") { if case .done = session.files.state { true } else { false } }
-        await shot("rdp-files")
+        if let folder = Self.folder { capture(to: folder.appendingPathComponent("rdp-files.png")) }
         await wait("the files are withdrawn again") { session.files.state == .idle }
     }
 
