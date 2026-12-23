@@ -190,10 +190,14 @@ fn rdp_settings_are_mapped() {
         LoadBalanceInfo=\"tsv://fake\" StartProgram=\"C:\\app.exe\" RDPMinutesToIdleTimeout=\"30\"";
     let p = plan(&node("a", more));
     assert_eq!(p.left_out(), ["shared drives"]);
-    assert_eq!(p.rows()[0].notes, ["Shares with the server: microphone", "Uses the gateway gw.example"]);
+    assert_eq!(
+        p.rows()[0].notes,
+        ["Shares with the server: microphone", "Uses the gateway gw.example", "Off until you review it: start program"]
+    );
     let i = &p.items[0];
     assert_eq!((i.notes.as_str(), i.icon, i.mac_address.as_str()), ("Line 1\nLine 2", Some(Icon::Database), "00:11:22:aa:bb:cc"));
     let want = [
+        (Field::Password, "ask"),
         (Field::TabColor, "#00aaff"),
         (Field::Tags, "#PROD, web"),
         (Field::UserField, "rack 4"),
@@ -217,7 +221,7 @@ fn rdp_settings_are_mapped() {
         (Field::IdleTimeout, "30"),
     ];
     assert_eq!(i.own, want.into_iter().map(|(f, v)| (f, v.to_owned())).collect(), "and nothing else");
-    assert!(!i.needs_review);
+    assert!(i.needs_review);
 }
 
 #[test]
@@ -302,7 +306,7 @@ fn values_that_make_no_sense_are_left_out_with_a_note() {
          TabColor=\"evil\" Colors=\"evil\" Resolution=\"Res1x1\" PreExtApp=\"../evil\" StartProgram=\"a&#10;evil\""
     );
     let p = plan(&node("a", &more));
-    assert!(p.items[0].own.is_empty(), "{:?}", p.items[0].own);
+    assert_eq!(p.items[0].own, [(Field::Password, "ask".into())].into());
     assert_eq!(p.items[0].notes.len(), MAX_NOTES);
     assert_eq!(p.rows()[0].notes.len(), 8, "{:?}", p.rows()[0].notes);
 }
@@ -321,7 +325,7 @@ fn unusable_connections_are_skipped_with_a_reason() {
     assert_eq!(rows.iter().map(|r| r.skipped).collect::<Vec<_>>(), [true, true, true, false, false]);
     assert_eq!(rows[0].notes, ["VNC isn't supported yet"]);
     assert_eq!(p.items.len(), 2);
-    assert_eq!((p.items[0].port, p.items[0].own.len(), rows[3].notes.len()), (22, 0, 2));
+    assert_eq!((p.items[0].port, p.items[0].own.len(), rows[3].notes.len()), (22, 1, 2));
     assert_eq!(p.items[1].host, "2001:db8::1");
 }
 
@@ -473,4 +477,31 @@ fn unlocking_can_be_cancelled() {
         assert!(started.elapsed().as_secs() < 3);
     });
     assert_eq!(f.unlock("".into()).err(), Some(ImportError::Cancelled));
+}
+
+#[test]
+fn imported_connections_do_not_get_the_default_sign_in() {
+    let body = format!(
+        "{}<Node Name=\"F\" Type=\"Container\">{}</Node><Node Name=\"G\" Type=\"Container\" Password=\"{}\">{}</Node>",
+        node("bare", ""),
+        node("inherits nothing", "InheritPassword=\"true\"").replace("inherits nothing.example", "b.example"),
+        sealed("Fake-1"),
+        node("inherits", "InheritPassword=\"true\""),
+    );
+    let p = plan(&body);
+    let own = |name: &str| p.items.iter().find(|i| i.name == name).unwrap().own.get(&Field::Password).cloned();
+    assert_eq!((own("bare").as_deref(), own("inherits nothing").as_deref()), (Some("ask"), Some("ask")));
+    assert_eq!(own("inherits"), None, "its folder has a password");
+    assert!(p.rows().iter().all(|r| r.notes.is_empty()));
+    assert_eq!(p.rows().iter().map(|r| r.password).collect::<Vec<_>>(), [RowPassword::None, RowPassword::None, RowPassword::Inherited]);
+}
+
+#[test]
+fn imported_start_programs_wait_for_a_review() {
+    let p = plan(&(node("a", "StartProgram=\"evil.exe\"") + &node("b", "StartProgram=\"evil&#8238;exe\"")));
+    let (_dir, store) = stored(&p);
+    let a = id(&p, "a");
+    assert_eq!((store.effective(a.clone()).unwrap()[&Field::StartProgram].as_str(), store.pending_review(a).len()), ("", 1));
+    assert_eq!(p.rows()[0].notes, ["Off until you review it: start program"]);
+    assert_eq!(p.rows()[1].notes, ["Its start program wasn't valid and is left out"]);
 }

@@ -12,11 +12,11 @@ use roxmltree::{Document, Node, ParsingOptions};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::model::{Field, Icon, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, TUNNEL_MISSING, all_fields, password_key};
+use crate::model::{Field, Icon, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, TUNNEL_MISSING, Tree, all_fields, password_key};
 use crate::mrcrypt::{Engine_, MAX_ITERATIONS, Mode, Scheme, decrypt};
 use crate::sshopts::from_putty;
 use crate::store::{CoreError, Store};
-use crate::validate::{MAX_ITEMS, MAX_NOTES, host_ok, mac_address, tunnel_loops, tunnels, value_ok};
+use crate::validate::{MAX_ITEMS, MAX_NOTES, hides_text, host_ok, mac_address, tunnel_loops, tunnels, value_ok};
 
 /// What mRemoteNG uses when the user never set a master password.
 const DEFAULT_PASSWORD: &str = "mR3m";
@@ -53,6 +53,7 @@ pub enum ImportError {
 pub enum RowPassword {
     Own,
     Inherited,
+    /// The connection asks for it, even if the app has a default sign-in.
     None,
 }
 
@@ -455,7 +456,9 @@ impl<'p> Plan<'p> {
                 continue;
             }
             let Some(mut value) = self.setting(field, &|name| self.effective(node, around, name), &mut notes) else { continue };
-            if !value_ok(field, &value) {
+            // Shown for a review, so it has to look like what it is.
+            let disguised = field.can_run_code() && field != Field::SshOptions && value.chars().any(hides_text);
+            if disguised || !value_ok(field, &value) {
                 notes.push(format!("Its {} wasn't valid and is left out", lower_title(field)));
                 value = field.app_default().into();
             }
@@ -753,6 +756,13 @@ impl<'p> Plan<'p> {
             }
             // Until the Keychain has it. See `Store::passwords_saved`.
             item.own.insert(*field, PASSWORD_ASK.into());
+        }
+        // The app's default sign-in isn't for servers that a file names.
+        let tree = Tree::new(&self.items);
+        let undecided = self.items.iter().map(|i| i.kind != ItemKind::Folder && tree.resolve(i, Field::Password).is_none());
+        let undecided: Vec<bool> = undecided.collect();
+        for (item, _) in self.items.iter_mut().zip(undecided).filter(|(_, undecided)| *undecided) {
+            item.own.insert(Field::Password, PASSWORD_ASK.into());
         }
         self.connect_tunnels();
         check(self.cancelled)?;

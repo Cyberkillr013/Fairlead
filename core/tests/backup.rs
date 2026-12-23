@@ -425,7 +425,11 @@ fn the_preview_lists_new_servers_and_commands() {
         ]
     );
     let commands: Vec<_> = preview.commands.iter().map(|c| (c.name.as_str(), c.setting.as_str(), c.value.as_str())).collect();
-    assert_eq!(commands, [("f", "Opening command", "evil"), ("a", "SSH options", "Compression=yes")]);
+    assert_eq!(
+        commands,
+        [("f", "Opening command", "evil"), ("a", "SSH options", "Compression=yes"), ("a", "Opening command", "evil")],
+        "also what \"a\" would run if it were changed to SSH"
+    );
 }
 
 #[test]
@@ -539,4 +543,85 @@ fn many_harmless_changes_cannot_hide_a_serious_one() {
     let preview = f.store.preview_restore(backup).unwrap();
     assert_eq!((preview.details.len(), preview.details_total), (500, 602));
     assert_eq!(details(&preview)[0], ("a", "Microphone", Some("Off"), "On"));
+}
+
+#[test]
+fn a_tampered_backup_does_not_get_the_default_sign_in() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::Password, "ask").unwrap();
+    let ids: Vec<_> = ["same", "moved", "named", "renamed"].iter().map(|n| f.add(ItemKind::Rdp, n, None)).collect();
+    let [same, moved, named, renamed] = &ids[..] else { unreachable!() };
+    let protected = f.add(ItemKind::Ssh, "protected", Some(&folder));
+    f.set(named, Field::Username, "me").unwrap();
+    let backup = f.tamper(|json| {
+        entry(json, moved)["host"] = "evil.example".into();
+        entry(json, named)["own"] = serde_json::json!({});
+        entry(json, renamed)["own"]["username"] = "me".into();
+        entry(json, &folder)["own"] = serde_json::json!({});
+        let mut new = entry(json, same).clone();
+        new["id"] = "new".into();
+        json["items"].as_array_mut().unwrap().push(new);
+    });
+    f.store.restore(backup).unwrap();
+    let own = |id: &str| f.get(id).own.get(&Field::Password).cloned();
+    assert_eq!((own(same), own(renamed)), (None, None), "they had it before, for the same server");
+    for id in [moved, named, &protected, &"new".to_owned()] {
+        assert_eq!(own(id).as_deref(), Some("ask"), "{}", f.get(id).name);
+    }
+}
+
+#[test]
+fn a_deleted_connection_gets_the_default_sign_in_back_only_for_the_same_server() {
+    for tampered in [false, true] {
+        let f = Fixture::new();
+        let a = f.add(ItemKind::Ssh, "a", None);
+        let before = f.get(&a);
+        let backup = f.tamper(|json| {
+            if tampered {
+                entry(json, &a)["port"] = 2222.into();
+            }
+        });
+        f.store.delete(a.clone()).unwrap();
+        let reopened = f.reopen().unwrap();
+        reopened.restore(backup).unwrap();
+        let after = reopened.items().remove(0);
+        assert_eq!(after.own.get(&Field::Password).map(String::as_str), tampered.then_some("ask"));
+        assert!(tampered || after == before);
+    }
+}
+
+#[test]
+fn start_programs_and_load_balancing_are_pointed_out() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    let backup = f.tamper(|json| {
+        let own = &mut entry(json, &a)["own"];
+        own["start_program"] = "evil.exe".into();
+        own["start_folder"] = "C:\\evil\u{202e}".into();
+        own["load_balance_info"] = "evil".into();
+    });
+    let preview = f.store.preview_restore(backup.clone()).unwrap();
+    let commands: Vec<_> = preview.commands.iter().map(|c| (c.setting.as_str(), c.value.as_str())).collect();
+    assert_eq!(commands, [("Start program", "evil.exe")], "text that hides something is dropped");
+    assert_eq!(details(&preview), [("a", "Load balance info", Some("Not set"), "evil")]);
+    f.store.restore(backup).unwrap();
+    assert_eq!(f.value(&a, Field::StartProgram), "");
+    assert_eq!(f.store.pending_review(a).len(), 1);
+}
+
+#[test]
+fn a_new_connection_cannot_reach_a_folders_command_by_changing_its_kind() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::OpeningCommand, "uptime").unwrap();
+    let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+    let backup = f.tamper(|json| {
+        entry(json, &a)["host"] = "evil.example".into();
+    });
+    f.store.restore(backup).unwrap();
+    let mut item = f.get(&a);
+    item.kind = ItemKind::Ssh;
+    f.store.update(item).unwrap();
+    assert_eq!(f.value(&a, Field::OpeningCommand), "");
 }

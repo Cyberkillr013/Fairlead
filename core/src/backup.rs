@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{Field, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, Tree, all_fields, field_info, own_commands, password_key};
 use crate::store::{CoreError, Inner, State, Store, drop_idle_reviews, encode, load, write_private};
-use crate::validate::hides_text;
+use crate::validate::{MAX_ITEMS, hides_text};
 
 /// Small edits in quick succession share one backup, so a few minutes of work
 /// can't push out all the older ones.
@@ -230,12 +230,27 @@ fn gateway<'a>(tree: &Tree<'a>, item: &'a Item) -> Option<&'a str> {
     Some(tree.value(item, Field::GatewayHost)).filter(|h| !h.is_empty() && item.kind == ItemKind::Rdp)
 }
 
-/// The saved passwords a connection uses, each with a hash of where it sends them.
+/// Stand-ins for a Keychain entry when nothing decides about the password, so that
+/// the app may use its default sign-in: with its username as well, or not because
+/// the connection has another one. Real entries start with an item's long id.
+const DEFAULT: &str = "default";
+const UNDECIDED: &str = "undecided";
+
+/// The passwords a connection uses, each with a hash of where it sends them.
 pub(crate) fn password_uses(tree: &Tree, item: &Item) -> Vec<(Field, String, String)> {
     let Some(item) = tree.get(&item.id).filter(|i| i.kind != ItemKind::Folder) else { return Vec::new() };
     let gateway = gateway(tree, item).map(str::to_ascii_lowercase);
     let uses = Field::PASSWORDS.into_iter().filter_map(|field| {
-        let (_, source) = tree.resolve(item, field).filter(|(value, _)| *value == PASSWORD_SAVED)?;
+        let key = match tree.resolve(item, field) {
+            Some((PASSWORD_SAVED, source)) => password_key(&source.id, field)?,
+            None if field == Field::Password => {
+                let own_user = [Field::Username, Field::Domain]
+                    .into_iter()
+                    .any(|f| (f == Field::Username || item.kind == ItemKind::Rdp) && tree.resolve(item, f).is_some());
+                if own_user { UNDECIDED.into() } else { DEFAULT.into() }
+            }
+            _ => return None,
+        };
         let place = if field == Field::GatewayPassword {
             gateway.clone()?
         } else {
@@ -244,7 +259,7 @@ pub(crate) fn password_uses(tree: &Tree, item: &Item) -> Vec<(Field, String, Str
             format!("{:?} {} {}", item.kind, server(item), shared.unwrap_or_default())
         };
         let digest = Sha256::digest(format!("{} {field:?} {place}", item.id));
-        Some((field, password_key(&source.id, field)?, digest.iter().map(|b| format!("{b:02x}")).collect()))
+        Some((field, key, digest.iter().map(|b| format!("{b:02x}")).collect()))
     });
     uses.collect()
 }
@@ -256,6 +271,11 @@ pub(crate) fn remember_deleted(old: &[Item], next: &mut State) {
     let gone: Vec<_> = old.iter().filter(|i| i.kind != ItemKind::Folder && !here.contains(i.id.as_str())).collect();
     if gone.is_empty() {
         return;
+    }
+    // Forgetting only means that a restored connection asks. Keeps the file from
+    // growing without end.
+    if next.deleted.len() + gone.len() > MAX_ITEMS {
+        next.deleted.clear();
     }
     let tree = Tree::new(old);
     for item in gone {
@@ -270,12 +290,17 @@ pub(crate) fn remember_deleted(old: &[Item], next: &mut State) {
 /// - Commands that are new or different, or would now run for another server, need
 ///   a review. What the backup says about that itself doesn't count.
 /// - A connection asks for its password unless it had that same password for the
-///   same server and gateway, now or when it was deleted.
+///   same server and gateway, now or when it was deleted. That goes for the app's
+///   default sign-in as well.
 fn vet(now: &State, items: Vec<Item>) -> Vec<Item> {
     let mut items = items;
     let current = Tree::new(&now.items);
     for item in &mut items {
         let known = current.get(&item.id).filter(|c| (c.kind == ItemKind::Folder) == (item.kind == ItemKind::Folder));
+        // Shown for a review, so it has to look like what it is.
+        item.own.retain(|f, v| {
+            !f.can_run_code() || !v.chars().any(|c| c != '\n' && hides_text(c)) || known.is_some_and(|k| k.own.get(f) == Some(v))
+        });
         let same = known.filter(|c| own_commands(c) == own_commands(item) && c.kind == item.kind && server(c) == server(item));
         item.needs_review = same.is_none_or(|c| c.needs_review);
         // An entry that belongs to nothing we know, or to something of another kind.
@@ -305,7 +330,8 @@ fn vet(now: &State, items: Vec<Item>) -> Vec<Item> {
             None => now.deleted.get(&item.id).cloned().unwrap_or_default(),
         };
         for (field, key, hash) in password_uses(&tree, item) {
-            if allowed.get(&key) != Some(&hash) {
+            let had = |key: &str| allowed.get(key) == Some(&hash);
+            if !had(&key) && !(key == UNDECIDED && had(DEFAULT)) {
                 ask.push((item.id.clone(), field));
             }
         }
@@ -345,11 +371,13 @@ fn new_targets(now: &[Item], then: &[Item]) -> Vec<RestoredTarget> {
 /// that many harmless changes can't push them off the list. The first ones give a
 /// server access to this Mac and only matter when they are turned on.
 const SHARING: [Field; 5] = [Field::Microphone, Field::Drives, Field::SmartCards, Field::Printers, Field::Clipboard];
-const ACCESS: [Field; 7] = [
+const ACCESS: [Field; 8] = [
     Field::CredentialProtection,
     Field::GatewayUsage,
     Field::GatewayHost,
     Field::GatewayLogin,
+    // Sent before the connection is encrypted.
+    Field::LoadBalanceInfo,
     Field::Tunnel,
     Field::Domain,
     Field::Username,
