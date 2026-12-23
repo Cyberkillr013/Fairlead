@@ -12,7 +12,6 @@ final class RDPScreen {
 
     let view = RDPView()
     var onResize: (Size) -> Void = { _ in }
-    private var resizeTask: Task<Void, Never>?
     private var requested: Size?
     private var fixed: Size?, scalesOnly = false
 
@@ -56,15 +55,15 @@ final class RDPScreen {
         }
     }
 
-    /// Waits until the user stops dragging, since every size makes Windows lay out its desktop again.
+    /// Follows the window while it is being dragged. The connection sends the newest size as
+    /// often as Windows can take it, and the last picture is stretched in between.
     private func layoutChanged() {
-        resizeTask?.cancel()
-        resizeTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, view.connection != nil, view.window != nil, wantedSize != requested else { return }
-            requested = wantedSize
-            onResize(wantedSize)
-        }
+        guard view.connection != nil, view.window != nil, view.bounds.width > 100, view.bounds.height > 100 else { return }
+        let size = wantedSize
+        guard size != requested else { return }
+        requested = size
+        if fixed == nil, !scalesOnly { view.stretchForNow() }
+        onResize(size)
     }
 }
 
@@ -106,24 +105,52 @@ final class RDPView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func layout() { super.layout(); onLayout(); connection?.picture.markAllChanged(); draw() }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); onLayout() }
+    override func layout() { super.layout(); onLayout(); fitPicture() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); onLayout(); fitPicture() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         if let window { NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window) }
-        connection?.picture.markAllChanged(); draw() }
+        connection?.picture.markAllChanged()
+        draw()
+    }
 
     @objc private func windowBecameKey() { if window?.firstResponder === self { offerClipboard() } }
 
     // MARK: Picture
 
+    private var stretchUntil = ContinuousClock.now
+    private var settle: Task<Void, Never>?, lookAgain: Task<Void, Never>?
+
+    /// The server is about to send a picture that fits. Until then the old one fills the view.
+    fileprivate func stretchForNow() {
+        guard connection?.canResize == true else { return }
+        stretchUntil = .now + .milliseconds(1500)
+        settle?.cancel()
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1550))
+            if !Task.isCancelled { self?.fitPicture() } // a server that didn't follow after all
+        }
+    }
+
+    private func fitPicture() {
+        guard let texture else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        let off = max(abs(bounds.width * scale - CGFloat(texture.width)), abs(bounds.height * scale - CGFloat(texture.height)))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metal.contentsScale = scale
+        // Pixel for pixel where it fits. Widths are even, so one column may stay black.
+        metal.contentsGravity = off < 2 ? .topLeft : ContinuousClock.now < stretchUntil ? .resize : .resizeAspect
+        CATransaction.commit()
+    }
+
     func draw() {
         guard let device, let queue, let picture = connection?.picture, window != nil else { return }
         var changed = false
-        picture.takeChanges { size, area, start, stride in
+        let wait = picture.takeChanges { size, area, start, stride in
             // A server chooses the size, and too large a texture would end the whole app.
-            guard (1...8192).contains(size.width), (1...8192).contains(size.height) else { return }
+            guard (1...RDPConnection.maxSide).contains(size.width), (1...RDPConnection.maxSide).contains(size.height) else { return }
             if texture?.width != size.width || texture?.height != size.height {
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.width, height: size.height, mipmapped: false)
                 texture = device.makeTexture(descriptor: d)
@@ -132,6 +159,14 @@ final class RDPView: NSView {
             texture?.replace(region: MTLRegionMake2D(area.x, area.y, area.width, area.height), mipmapLevel: 0, withBytes: start, bytesPerRow: stride)
             changed = true
         }
+        if let wait, lookAgain == nil {
+            lookAgain = Task { [weak self] in
+                try? await Task.sleep(for: wait)
+                self?.lookAgain = nil
+                self?.draw()
+            }
+        }
+        if changed { fitPicture() }
         guard changed, let texture, let drawable = metal.nextDrawable(), drawable.texture.width == texture.width, drawable.texture.height == texture.height,
               let commands = queue.makeCommandBuffer(), let copy = commands.makeBlitCommandEncoder() else { return }
         copy.copy(from: texture, to: drawable.texture)
@@ -165,9 +200,12 @@ final class RDPView: NSView {
     private func place(_ event: NSEvent) -> (x: UInt32, y: UInt32)? {
         guard let size = connection?.picture.size, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
         let point = convert(event.locationInWindow, from: nil)
+        func clamp(_ v: CGFloat, _ limit: Int) -> UInt32 { UInt32(min(max(v, 0), CGFloat(limit - 1))) }
+        if metal.contentsGravity == .resize {
+            return (clamp(point.x / bounds.width * CGFloat(size.width), size.width), clamp(point.y / bounds.height * CGFloat(size.height), size.height))
+        }
         let scale = min(bounds.width / CGFloat(size.width), bounds.height / CGFloat(size.height))
         let left = (bounds.width - CGFloat(size.width) * scale) / 2, top = (bounds.height - CGFloat(size.height) * scale) / 2
-        func clamp(_ v: CGFloat, _ limit: Int) -> UInt32 { UInt32(min(max(v, 0), CGFloat(limit - 1))) }
         return (clamp((point.x - left) / scale, size.width), clamp((point.y - top) / scale, size.height))
     }
 
@@ -303,6 +341,19 @@ final class RDPView: NSView {
     }
 
     #if DEBUG
+    /// Of the picture on the screen, the view in pixels, and whether it is stretched.
+    var shown: (width: Int, height: Int, fits: Bool) {
+        (texture?.width ?? 0, texture?.height ?? 0, metal.contentsGravity == .topLeft)
+    }
+    /// The test desktop has no pure black in these places.
+    var hasBlackCorner: Bool {
+        guard let texture, texture.width > 8, texture.height > 8 else { return false }
+        return [(2, 2), (texture.width / 2, 4), (2, texture.height / 2)].contains { x, y in
+            var pixel: UInt32 = 0
+            texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return pixel & 0xFFFFFF == 0
+        }
+    }
     var pictureSize: (width: Int, height: Int) { connection?.picture.size ?? (0, 0) }
 
     /// What the graphics card has, which is what the screen shows.

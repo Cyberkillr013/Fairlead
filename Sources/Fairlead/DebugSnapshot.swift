@@ -254,6 +254,9 @@ enum DebugSnapshot {
         try? await Task.sleep(for: .seconds(1))
         if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-picture.png")) }
         await shot("rdp-connected")
+        await dragWindow(session)
+        if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-resized.png")) }
+        await shot("rdp-resized")
         session.screen.view.testInput()
         try? await Task.sleep(for: .seconds(1))
         server("drop")
@@ -295,6 +298,30 @@ enum DebugSnapshot {
             model.closeSession(id)
         }
         server("quit")
+    }
+
+    /// Resizes the window 60 times a second for some seconds, as dragging its corner does.
+    private static func dragWindow(_ session: RDPSession) async {
+        guard let window = session.screen.view.window else { return print("FAILED: no window") }
+        let view = session.screen.view, start = window.frame, clock = ContinuousClock()
+        var sizes: [String] = [], stayed = true, black = 0, worst = Duration.zero, before = clock.now
+        for step in 1...240 {
+            let part = CGFloat(step) / 240, wave = sin(part * .pi * 3)
+            window.setFrame(NSRect(x: start.minX, y: start.minY, width: (start.width + 260 * wave).rounded(), height: (start.height + 130 * wave - 40 * part).rounded()), display: true)
+            try? await Task.sleep(for: .milliseconds(16))
+            worst = max(worst, before.duration(to: clock.now)); before = clock.now
+            let now = view.shown, name = "\(now.width)x\(now.height)"
+            if sizes.last != name { sizes.append(name); if view.hasBlackCorner { black += 1 } }
+            stayed = stayed && session.phase == .connected
+        }
+        let ended = clock.now
+        while !view.shown.fits, ended.duration(to: clock.now) < .seconds(5) { try? await Task.sleep(for: .milliseconds(10)) }
+        let late = ended.duration(to: clock.now), pixels = view.convertToBacking(view.bounds.size)
+        print("resize: \(sizes.count) pictures while dragging, fits \(late) after letting go, longest pause \(worst), shown \(view.shown), view \(pixels)")
+        print(stayed ? "ok: stays connected while resizing" : "FAILED: lost the connection while resizing")
+        print(sizes.count >= 6 ? "ok: the desktop follows during the drag" : "FAILED: the desktop didn't follow")
+        print(black == 0 ? "ok: never shows an unfinished picture" : "FAILED: \(black) unfinished pictures")
+        print(view.shown.fits && late < .seconds(1.5) ? "ok: fits exactly afterwards" : "FAILED: doesn't fit")
     }
 
     private static func capture(to url: URL) {

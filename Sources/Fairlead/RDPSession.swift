@@ -20,7 +20,10 @@ final class RDPSession: Identifiable {
     var onTrust: () -> Void = {}
     let screen = RDPScreen()
     private(set) var phase = Phase.connecting {
-        didSet { if case .ended = phase { password = nil; passwordToSave = nil } }
+        didSet {
+            if case .ended = phase { password = nil; passwordToSave = nil }
+            if case .reconnecting = phase {} else { endRetry() } // a question may take longer than a minute
+        }
     }
     private(set) var trustedOnce = false
     private(set) var hasException: Bool
@@ -276,7 +279,7 @@ final class RDPSession: Identifiable {
             finish("Disconnected", problem.message)
         case .lost where phase == .connected: lost(problem.message)
         case _ where isReconnecting: lost(problem.message)
-        case .certificateRefused, .cancelled, .lost, .other: finish("Couldn't connect", problem.message)
+        case .certificateRefused, .cancelled, .lost, .other: finish(wasConnected ? "Disconnected" : "Couldn't connect", problem.message)
         }
     }
 
