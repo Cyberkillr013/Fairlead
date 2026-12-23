@@ -104,7 +104,7 @@ BODY["features"] = f'''
 <section class="pane" id="folders"><div class="two"><div>{rows("app03", [("Name", "app03"), ("IP or host", "192.0.2.33"), ("Username", "app-deploy, from Production"), ("Password", "Saved in Keychain"), ("Resolution", "Fit to window")])}</div>
 <div><h2>Set it once, on the folder</h2><p>Username, password, resolution, clipboard and more can come from the folder above. Each setting can be inherited or set on its own.</p>
 <p>There's no limit on folders or connections. Search finds a server by name or address, and favorites keep the ones you use most together.</p></div></div></section>
-<section class="pane" id="extras"><h2>The things you'd miss</h2><div class="cols">
+<section class="pane" id="extras"><h2>Also included</h2><div class="cols">
 <div><h3>Automatic backups</h3><p>Copies of your connection list, without passwords. A preview shows what changes before you restore one.</p></div>
 <div><h3>External tools</h3><p>Run a program before, after or for a connection, such as starting a VPN.</p></div>
 <div><h3>Sound, microphone, printers</h3><p>Also smart cards. Each is off until you turn it on for a connection or folder.</p></div>
