@@ -24,7 +24,10 @@ to limit parallel jobs.
 | No name or password before the certificate is accepted | FreeRDP is given them in the certificate callback |
 | Network Level Authentication required | `NlaSecurity` on, `TlsSecurity` only with `allow_no_nla` |
 | RDP without TLS is impossible | `RdpSecurity` off; the certificate callback and `post_connect` check again |
-| TLS 1.2 or newer | `TLSMinVersion`, `TlsSecLevel` 2; lowered only by `allow_tls10` |
+| TLS 1.2 or newer | `TLSMinVersion`, `TlsSecLevel` 2; lowered by `allow_tls10`, raised by `require_tls13` |
+| Restricted admin is never dropped silently | FreeRDP refuses servers that do not confirm it; sends empty credentials |
+| A tunnel is never bypassed | `TCPConnect` is ours and uses `connect_path` for every attempt |
+| The clipboard carries text only, when asked for | `ClipboardFeatureMask` without files; size limits in the wrapper |
 | No redirect to another computer | `Redirect` callback refuses |
 | Environment, plugins and shell commands have no effect | header forced into every file by `build-rdp.sh` |
 
@@ -34,3 +37,30 @@ work yet.
 
 A certificate without flags is not "trusted": whether a known authority issued it is not checked.
 Compare it with the one saved for the host.
+
+## How a session ends
+
+`CONNECTION_LOST` means the network or the server vanished: connecting again, with a new object,
+makes sense. `ENDED_BY_SERVER` means the server said goodbye (signed out, idle, taken over,
+restarting): it does not. A dead network is noticed after about ten seconds.
+
+## Not possible yet
+
+- **Remote credential guard** needs Kerberos, which is not compiled in. There is no option for it.
+- **Kerberos sign-in** for the same reason; NTLM is used. Accounts that forbid NTLM, such as
+  members of "Protected Users", cannot sign in.
+- **RD Gateway**. FreeRDP asks our certificate callback about the gateway too, with
+  `VERIFY_CERT_FLAG_GATEWAY`, so the same rules look feasible: a flag that tells `decide()` it is
+  the gateway, a second set of credentials handed over only after the gateway's certificate is
+  accepted, `GatewayUseSameCredentials` off, and the old RPC transport off. It stays refused until
+  there is a gateway to test against.
+- **Connection brokers**, because redirects are refused (see above).
+- **Idle limit**: FreeRDP has none for clients. The app can count input itself.
+- **Clipboard files, pictures and HTML**. Text is fetched as soon as the server offers it.
+
+## Trying the app without a server
+
+    Scripts/fake-rdp-server.sh /tmp/port
+
+prints an address, a fake user and password, and everything the app does. See the comment at its
+top for the commands it takes.

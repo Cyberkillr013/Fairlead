@@ -504,7 +504,11 @@ static void test_clipboard(void)
 	CHECK(wait_for(&server->text_requests, requests + 4));
 	settle();
 	CHECK(c.copies == 3 && !c.closed);
-	server_copies(from_windows, 2); // and it still works afterwards
+	// The start of a message that claims 100 MB: skipped, so that what follows still works
+	server->raw_len = 1600;
+	server->send_partial = 100 << 20;
+	CHECK(wait_zero(&server->send_partial));
+	server_copies(from_windows, 2);
 	CHECK(wait_for(&c.copies, 4));
 	CHECK(text_is(&c, from_windows, 1));
 	free(big);
@@ -708,6 +712,22 @@ static void tunnel_close(tunnel *t)
 	unlink(t->path);
 }
 
+// Counts our sockets to this path that do not raise SIGPIPE, which would end the app.
+static int protected_sockets(const char *path)
+{
+	int found = 0;
+	for (int fd = 3; fd < 256; fd++) {
+		struct sockaddr_un peer = { 0 };
+		socklen_t len = sizeof(peer), size = sizeof(int);
+		int on = 0;
+		if (getpeername(fd, (struct sockaddr *)&peer, &len) == 0 && peer.sun_family == AF_UNIX &&
+		    strcmp(peer.sun_path, path) == 0 &&
+		    getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, &size) == 0 && on)
+			found++;
+	}
+	return found;
+}
+
 static void test_connect_path(const char *home)
 {
 	printf("- through a socket: decide() gets the real host and port\n");
@@ -722,6 +742,7 @@ static void test_connect_path(const char *home)
 		                                                        .port = 3390,
 		                                                        .connect_path = t.path });
 		CHECK(t.accepted == 1);
+		CHECK(protected_sockets(t.path) == 1);
 		CHECK(strcmp(c.host, hosts[i]) == 0 && c.port == 3390);
 		CHECK(((c.flags & FAIRLEAD_RDP_CERT_FLAG_HOST_MISMATCH) != 0) == (i == 0));
 		server->draw = 1;

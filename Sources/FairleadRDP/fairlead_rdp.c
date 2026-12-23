@@ -10,7 +10,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -915,18 +914,10 @@ static int connect_socket(rdpContext *context, rdpSettings *settings, const char
 	// FreeRDP takes a name that starts with "/" as a Unix socket, and then tries nothing else.
 	const int fd = ((context_t *)context)->tcp_connect(context, settings, path ? path : host, port,
 	                                                   timeout);
-	if (fd < 0)
-		return fd;
-	// FreeRDP does this for TCP only. Without it, writing to a tunnel that just closed would
-	// end the whole app.
-	const int on = 1, seconds = LOST_AFTER;
-	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) != 0) {
-		close(fd);
-		return -1;
-	}
+	const int seconds = LOST_AFTER;
 	// Keep-alive probes only cover a quiet connection. When data is under way, macOS would
 	// retry for minutes; this ends that as quickly.
-	if (!path)
+	if (fd >= 0 && !path)
 		(void)setsockopt(fd, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, &seconds, sizeof(seconds));
 	return fd;
 }

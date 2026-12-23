@@ -240,7 +240,7 @@ typedef struct {
 	bool free_in_decide;
 	fairlead_rdp *rdp;
 	// what happened
-	int decided;
+	atomic_int decided;
 	uint8_t sha256[32];
 	uint32_t flags;
 	char host[128];
