@@ -331,7 +331,7 @@ fn new_targets(now: &[Item], then: &[Item]) -> Vec<RestoredTarget> {
         let known = now.get(&item.id).filter(|c| c.kind != ItemKind::Folder);
         let mut add = |is_gateway, old: Option<String>, new: Option<String>| {
             if let Some(new) = new.filter(|n| old.as_ref() != Some(n)) {
-                out.push(RestoredTarget { name: item.name.clone(), is_gateway, old, new });
+                out.push(RestoredTarget { name: shown(&item.name), is_gateway, old, new });
             }
         };
         add(false, known.map(server), Some(server(item)));
@@ -345,7 +345,15 @@ fn new_targets(now: &[Item], then: &[Item]) -> Vec<RestoredTarget> {
 /// that many harmless changes can't push them off the list. The first ones give a
 /// server access to this Mac and only matter when they are turned on.
 const SHARING: [Field; 5] = [Field::Microphone, Field::Drives, Field::SmartCards, Field::Printers, Field::Clipboard];
-const ACCESS: [Field; 6] = [Field::GatewayUsage, Field::GatewayHost, Field::GatewayLogin, Field::Tunnel, Field::Domain, Field::Username];
+const ACCESS: [Field; 7] = [
+    Field::CredentialProtection,
+    Field::GatewayUsage,
+    Field::GatewayHost,
+    Field::GatewayLogin,
+    Field::Tunnel,
+    Field::Domain,
+    Field::Username,
+];
 const MAX_DETAILS: usize = 500;
 
 /// Text from a backup as it can be shown: short, and with nothing invisible in it.
@@ -402,7 +410,7 @@ fn commands(items: &[Item]) -> Vec<RestoredCommand> {
     let waiting = items.iter().filter(|i| i.needs_review).flat_map(|i| {
         let mut all = own_commands(i);
         all.extend(tree.commands(i).into_iter().map(|(field, (value, _))| (field, value)));
-        all.into_iter().map(|(f, v)| RestoredCommand { name: i.name.clone(), setting: f.title().into(), value: v.into() })
+        all.into_iter().map(|(f, v)| RestoredCommand { name: shown(&i.name), setting: f.title().into(), value: v.into() })
     });
     waiting.collect()
 }
