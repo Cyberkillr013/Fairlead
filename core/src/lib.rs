@@ -6,6 +6,7 @@
 //! memory, hands them to the app for the Keychain, and wipes its copies.
 
 mod backup;
+mod certs;
 mod hostkeys;
 mod import;
 mod model;
@@ -16,6 +17,7 @@ mod store;
 mod validate;
 
 pub use backup::*;
+pub use certs::*;
 pub use hostkeys::*;
 pub use import::*;
 pub use model::*;
