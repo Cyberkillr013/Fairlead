@@ -304,6 +304,9 @@ enum DebugSnapshot {
     /// Resizes the window 60 times a second for some seconds, as dragging its corner does.
     private static func dragWindow(_ session: RDPSession) async {
         guard let window = session.screen.view.window else { return print("FAILED: no window") }
+        // macOS remembers the size, so every run would start with a smaller window.
+        window.setFrame(NSRect(x: window.frame.minX, y: window.frame.minY, width: 1250, height: 780), display: true)
+        try? await Task.sleep(for: .seconds(1))
         let view = session.screen.view, start = window.frame, clock = ContinuousClock()
         var sizes: [String] = [], stayed = true, black = 0, worst = Duration.zero, before = clock.now
         for step in 1...240 {
