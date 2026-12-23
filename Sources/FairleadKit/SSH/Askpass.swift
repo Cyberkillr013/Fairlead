@@ -38,17 +38,22 @@ public final class Askpass: Sendable {
         }
         guard bound == 0, chmod(socketPath, 0o600) == 0, listen(fd, 4) == 0 else { close(fd); throw POSIXError(.EIO) }
         descriptor = fd
+        // A session started later must not inherit it.
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue(label: "fairlead.askpass"))
         let expected = helper
         source.setEventHandler {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
+            _ = fcntl(client, F_SETFD, FD_CLOEXEC)
             guard let request = Self.read(client, helper: expected) else { close(client); return }
             Task {
                 let reply = await answer(request)
                 // 1 and the answer, or 0 for "no answer".
                 Self.write(client, reply.map { [1] + Array($0.utf8) } ?? [0])
+                // Ends the reply even if another process holds a copy of this socket.
+                shutdown(client, SHUT_RDWR)
                 close(client)
             }
         }
@@ -130,10 +135,14 @@ public struct SSHQuestion: Sendable, Equatable {
     public init(_ prompt: String) {
         let clean = prompt.unicodeScalars.filter { $0 == "\n" || !CharacterSet.controlCharacters.contains($0) }.prefix(600)
         text = String(String.UnicodeScalarView(clean)).trimmingCharacters(in: .whitespacesAndNewlines)
-        // Exactly the two ways ssh asks for it. Anything else is shown to the user,
-        // so a server can't talk the saved password out of the app with its own wording.
-        isAccountPassword = text.wholeMatch(of: /[^\s()']+@[^\s()']+'s password:?/) != nil
-            || text.wholeMatch(of: /\([^\s()]+@[^\s()]+\) [Pp]assword:?/) != nil
+        // Exactly the two ways ssh asks for it, compared before any clean-up. Anything
+        // else is shown to the user, so a server can't talk the saved password out of
+        // the app with its own wording. ssh names the server by our alias, so a jump
+        // host (which has its own name) can't get the password either.
+        let account = prompt.wholeMatch(of: /[^\s()']+@([^\s()']+)'s password: ?/)?.output.1
+            ?? prompt.wholeMatch(of: /\([^\s()]+@([^\s()]+)\) [Pp]assword: ?/)?.output.1
+        isAccountPassword = account.map(String.init) == hostKeyAlias()
+            && !prompt.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         isSecret = !text.contains("yes/no")
     }
 }

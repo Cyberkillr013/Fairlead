@@ -1,6 +1,7 @@
 //! A local SSH server for tests: fake-ssh-server <host key file> <password>
 //! Listens on a free port on 127.0.0.1, prints the port, and only accepts that
-//! password. macOS's own sshd can't check passwords without running as root.
+//! password; with an empty one it lets everyone in without asking. Each sign-in
+//! attempt is logged to stderr as "<method> <user>". macOS's own sshd can't check passwords without running as root.
 
 use std::sync::Arc;
 
@@ -34,13 +35,20 @@ impl Fake {
 impl Handler for Fake {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _: &str, password: &str) -> Result<Auth, Self::Error> {
+    async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
+        eprintln!("none {user}");
+        Ok(if self.password.is_empty() { Auth::Accept } else { Self::reject() })
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        eprintln!("password {user}");
         Ok(if password == &*self.password { Auth::Accept } else { Self::reject() })
     }
 
     /// Users starting with "otp" get a question that isn't about their password.
     async fn auth_keyboard_interactive<'a>(&'a mut self, user: &str, _: &str, response: Option<Response<'a>>) -> Result<Auth, Self::Error> {
         let Some(mut answers) = response else {
+            eprintln!("keyboard-interactive {user}");
             let prompt = if user.starts_with("otp") { "One-time code: " } else { "Password: " };
             return Ok(Auth::Partial { name: "".into(), instructions: "".into(), prompts: vec![(prompt.into(), false)].into() });
         };
