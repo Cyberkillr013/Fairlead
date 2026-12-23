@@ -1,5 +1,6 @@
 #!/bin/bash
 # Tests the RDP wrapper against a fake server on 127.0.0.1. Needs Scripts/build-rdp.sh first.
+# Usage: test-rdp.sh [rdp_tests | rdp_session_tests]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 rdp="$root/Generated/rdp"
@@ -8,21 +9,23 @@ rdp="$root/Generated/rdp"
 # Fresh temporary folder for the programs and an empty home for each. macOS cleans it up.
 temp="$(mktemp -d "${TMPDIR:-/tmp}/fairlead-rdp-tests.XXXXXX")"
 
-build() { # build <name>
+build() { # build <name> [more source files]
+	local name="$1"
+	shift
 	clang -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
 		-arch arm64 -mmacosx-version-min=26.0 \
 		-I "$root/Sources/FairleadRDP/include" \
 		-isystem "$rdp/include/freerdp3" -isystem "$rdp/include/winpr3" \
 		-isystem "$rdp/include" \
-		"$root/Sources/FairleadRDP/fairlead_rdp.c" "$root/Tests/RDP/$1.c" \
+		"$root/Sources/FairleadRDP/fairlead_rdp.c" "$root/Tests/RDP/$name.c" "$@" \
 		-L "$rdp/lib" -lfreerdp-client3 -lfreerdp3 -lwinpr3 -lssl -lcrypto -lcups \
 		-framework Foundation -framework CoreServices -framework IOKit \
 		-framework CoreAudio -framework AudioToolbox -framework AVFoundation \
 		-framework VideoToolbox -framework CoreMedia -framework CoreVideo \
-		-o "$temp/$1"
+		-o "$temp/$name"
 }
 build rdp_tests &
-build rdp_session_tests
+build rdp_session_tests "$root/Tests/RDP/fake_rdp_server.c"
 wait $!
 
 # The header must also work from Swift, through the module map.
@@ -33,7 +36,7 @@ options.allow_no_nla = false' > "$temp/check.swift"
 swiftc -typecheck -module-cache-path "$temp/modules" -I "$root/Sources/FairleadRDP/include" "$temp/check.swift"
 
 result=0
-for name in rdp_tests rdp_session_tests; do
+for name in ${1:-rdp_tests rdp_session_tests}; do
 	mkdir "$temp/home-$name"
 	echo "== $name"
 	RDP_TEST_HOME="$temp/home-$name" "$temp/$name" 2>"$temp/stderr" || result=1

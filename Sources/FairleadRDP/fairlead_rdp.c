@@ -2,13 +2,19 @@
 #include "fairlead_rdp.h"
 
 #include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
@@ -16,6 +22,7 @@
 #include <freerdp/channels/disp.h>
 #include <freerdp/client.h>
 #include <freerdp/client/channels.h>
+#include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/disp.h>
 #include <freerdp/error.h>
@@ -24,6 +31,8 @@
 #include <freerdp/graphics.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
+#include <freerdp/transport_io.h>
+#include <winpr/user.h>
 #include <winpr/input.h>
 #include <winpr/synch.h>
 #include <winpr/wlog.h>
@@ -38,6 +47,12 @@
 
 #define MAX_QUEUED_INPUT 4096
 #define MAX_CURSOR_SIZE 384
+#define MAX_CLIPBOARD_BYTES ((size_t)FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS * 2)
+// Longest message of a channel that is put together in memory; FreeRDP itself would let
+// the server go up to 4 GB.
+#define MAX_CHANNEL_MESSAGE (16u * 1024 * 1024)
+// Seconds without any answer until a connection counts as lost.
+#define LOST_AFTER 10
 
 typedef struct {
 	enum { INPUT_MOUSE, INPUT_MOUSE_EXTENDED, INPUT_KEY, INPUT_UNICODE, INPUT_FOCUS } type;
@@ -48,6 +63,8 @@ typedef struct {
 typedef struct {
 	rdpClientContext common; // must be first
 	struct fairlead_rdp *owner;
+	pReceiveChannelData receive_channel_data; // FreeRDP's own, see limit_channel_data
+	pTCPConnect tcp_connect;                  // FreeRDP's own, see connect_socket
 } context_t;
 
 typedef struct {
@@ -60,6 +77,7 @@ struct fairlead_rdp {
 	void *ctx;
 
 	char *host, *username, *domain, *folder, *folder_name;
+	char *balance, *program, *program_folder, *path;
 	fairlead_rdp_options options; // its string pointers point at the copies above
 	char *password;
 	size_t password_len;
@@ -69,6 +87,7 @@ struct fairlead_rdp {
 
 	// Only touched on the connection's thread.
 	DispClientContext *disp;
+	CliprdrClientContext *clip;
 	bool disp_ready;
 	bool certificate_accepted, certificate_refused, redirect_refused, no_credentials;
 
@@ -85,6 +104,17 @@ struct fairlead_rdp {
 	size_t queue_len, queue_cap;
 	bool size_wanted;
 	uint32_t want_width, want_height, want_scale;
+
+	// Clipboard. FreeRDP calls its clipboard functions on a thread of its own; they only
+	// touch these fields, and our callback runs on the connection's thread as always.
+	bool clip_ready, clip_offer;           // server listens; local text (or none) to announce
+	bool clip_asked, clip_ask_again;       // a request to the server is under way
+	uint8_t *clip_local;                   // UTF-16, \r\n, with terminator
+	size_t clip_local_len;
+	uint16_t *clip_remote;                 // waiting for our callback
+	size_t clip_remote_units;
+	bool clip_remote_seen;                 // clip_remote_hash is what the server sent last
+	uint8_t clip_remote_hash[SHA256_DIGEST_LENGTH];
 };
 
 // MARK: Helpers
@@ -105,6 +135,13 @@ static void wipe_free(char **text, size_t len)
 		memset_s(*text, len, 0, len);
 	free(*text);
 	*text = NULL;
+}
+
+static void wipe_free_bytes(void *bytes, size_t len)
+{
+	if (bytes)
+		memset_s(bytes, len, 0, len);
+	free(bytes);
 }
 
 static bool is_cancelled(fairlead_rdp *rdp)
@@ -252,11 +289,13 @@ static int verify_x509(freerdp *instance, const BYTE *pem, size_t pem_len, const
 	fairlead_rdp *rdp = owner_of(instance->context);
 	rdpSettings *settings = instance->context->settings;
 
+	(void)host, (void)port; // the same as ours, but ours is certain
 	// Gateways, web requests and redirected connections are never used.
 	const DWORD unexpected = VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_HTTP |
 	                         VERIFY_CERT_FLAG_REDIRECT;
 	const bool accepted = !(freerdp_flags & unexpected) && protocol_allowed(rdp, settings) &&
-	                      ask_about_certificate(rdp, pem, pem_len, host, port);
+	                      ask_about_certificate(rdp, pem, pem_len, rdp->options.host,
+	                                            rdp->options.port);
 	if (is_cancelled(rdp))
 		return -1;
 	if (!accepted) {
@@ -345,7 +384,8 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_RdstlsSecurity, FALSE },
 		{ FreeRDP_AadSecurity, FALSE },
 		{ FreeRDP_Authentication, TRUE }, // FALSE would skip NLA after TLS
-		{ FreeRDP_RestrictedAdminModeRequired, FALSE },
+		{ FreeRDP_RestrictedAdminModeRequired, o->restricted_admin },
+		// Needs Kerberos, which is not compiled in. Never fall back to it silently.
 		{ FreeRDP_RemoteCredentialGuard, FALSE },
 		{ FreeRDP_SmartcardLogon, FALSE },
 
@@ -367,7 +407,7 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_CredentialsFromStdin, FALSE },
 
 		// Sharing. NetworkAutoDetect and heartbeats would switch DeviceRedirection on.
-		{ FreeRDP_RedirectClipboard, FALSE }, // TODO(milestone 6)
+		{ FreeRDP_RedirectClipboard, o->share_clipboard },
 		{ FreeRDP_RedirectDrives, FALSE },
 		{ FreeRDP_RedirectHomeDrive, FALSE },
 		{ FreeRDP_RedirectPrinters, o->share_printers },
@@ -377,8 +417,8 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_RedirectWebAuthN, FALSE },
 		{ FreeRDP_DeviceRedirection, o->share_folder || o->share_printers || o->share_smartcards },
 		{ FreeRDP_AudioPlayback, o->play_audio },
-		{ FreeRDP_AudioCapture, FALSE },
-		{ FreeRDP_RemoteConsoleAudio, FALSE },
+		{ FreeRDP_AudioCapture, o->share_microphone },
+		{ FreeRDP_RemoteConsoleAudio, o->play_audio_on_server },
 		{ FreeRDP_NetworkAutoDetect, FALSE },
 		{ FreeRDP_SupportHeartbeatPdu, FALSE },
 
@@ -387,12 +427,25 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_SynchronousDynamicChannels, TRUE },
 		{ FreeRDP_SoftwareGdi, TRUE },
 		{ FreeRDP_SupportDynamicChannels, TRUE },
-		{ FreeRDP_SupportGraphicsPipeline, TRUE },
+		// The graphics pipeline always uses 32 bits.
+		{ FreeRDP_SupportGraphicsPipeline, o->color_depth == 32 },
 		{ FreeRDP_GfxH264, TRUE },
 		{ FreeRDP_GfxAVC444, TRUE },
 		{ FreeRDP_GfxAVC444v2, TRUE },
 		{ FreeRDP_SupportDisplayControl, TRUE },
 		{ FreeRDP_DynamicResolutionUpdate, TRUE },
+		{ FreeRDP_DisableWallpaper, o->disable_wallpaper },
+		{ FreeRDP_DisableThemes, o->disable_themes },
+		{ FreeRDP_AllowFontSmoothing, !o->disable_font_smoothing },
+		{ FreeRDP_AllowDesktopComposition, o->enable_desktop_composition },
+		{ FreeRDP_DisableFullWindowDrag, !o->enable_full_window_drag },
+		{ FreeRDP_DisableMenuAnims, !o->enable_menu_animations },
+		{ FreeRDP_BitmapCacheEnabled, !o->disable_bitmap_cache },
+
+		{ FreeRDP_ConsoleSession, o->admin_session },
+
+		// A quiet connection is probed, so that a dead network is noticed.
+		{ FreeRDP_TcpKeepAlive, TRUE },
 	};
 	for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++)
 		if (!freerdp_settings_set_bool(s, flags[i].key, flags[i].value) ||
@@ -419,6 +472,9 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_KeyboardPipeName, NULL },
 		{ FreeRDP_SspiModule, NULL },
 		{ FreeRDP_WinSCardModule, NULL },
+		{ FreeRDP_AlternateShell, o->start_program },
+		{ FreeRDP_ShellWorkingDirectory, o->start_folder },
+		{ FreeRDP_PasswordHash, NULL },
 		{ FreeRDP_Username, NULL }, // see hand_over_credentials
 		{ FreeRDP_Domain, NULL },
 		{ FreeRDP_Password, NULL },
@@ -444,16 +500,23 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_DesktopHeight, o->height },
 		{ FreeRDP_DesktopScaleFactor, scale },
 		{ FreeRDP_DeviceScaleFactor, scale >= 180 ? 180 : scale >= 140 ? 140 : 100 },
-		{ FreeRDP_ColorDepth, 32 },
-		{ FreeRDP_ConnectionType, CONNECTION_TYPE_LAN },
+		{ FreeRDP_ColorDepth, o->color_depth },
+		{ FreeRDP_ConnectionType, o->network_type },
+		{ FreeRDP_ClipboardFeatureMask, CLIPRDR_FLAG_LOCAL_TO_REMOTE | CLIPRDR_FLAG_REMOTE_TO_LOCAL },
+		// First probe after half the time, then three more in the other half.
+		{ FreeRDP_TcpKeepAliveDelay, LOST_AFTER / 2 },
+		{ FreeRDP_TcpKeepAliveInterval, 2 },
+		{ FreeRDP_TcpKeepAliveRetries, 3 },
 		{ FreeRDP_KeyboardLayout, o->keyboard_layout },
 	};
 	for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
 		if (!freerdp_settings_set_uint32(s, numbers[i].key, numbers[i].value))
 			return false;
 
-	if (!freerdp_settings_set_uint16(s, FreeRDP_TLSMinVersion,
-	                                 o->allow_tls10 ? TLS1_VERSION : TLS1_2_VERSION) ||
+	const UINT16 oldest_tls = o->require_tls13 ? TLS1_3_VERSION
+	                          : o->allow_tls10 ? TLS1_VERSION
+	                                           : TLS1_2_VERSION;
+	if (!freerdp_settings_set_uint16(s, FreeRDP_TLSMinVersion, oldest_tls) ||
 	    !freerdp_settings_set_uint16(s, FreeRDP_TLSMaxVersion, 0)) // 0 = newest
 		return false;
 
@@ -462,6 +525,17 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		if (!freerdp_client_add_device_channel(s, 3, drive))
 			return false;
 	}
+	if (o->play_audio && o->audio_quality != 0) {
+		const char *const sound[] = { "rdpsnd",
+			                          o->audio_quality == 1 ? "quality:medium" : "quality:dynamic" };
+		if (!freerdp_client_add_static_channel(s, 2, sound) ||
+		    !freerdp_client_add_dynamic_channel(s, 2, sound))
+			return false;
+	}
+	if (o->load_balance_info &&
+	    !freerdp_settings_set_pointer_len(s, FreeRDP_LoadBalanceInfo, o->load_balance_info,
+	                                      strlen(o->load_balance_info)))
+		return false;
 	return true;
 }
 
@@ -584,7 +658,278 @@ static BOOL cursor_position(rdpContext *context, UINT32 x, UINT32 y)
 	return TRUE;
 }
 
+// MARK: Clipboard, server side (these run on FreeRDP's clipboard thread)
+
+static UINT clip_monitor_ready(CliprdrClientContext *clip, const CLIPRDR_MONITOR_READY *ready)
+{
+	(void)ready;
+	fairlead_rdp *rdp = clip->custom;
+	// No files are announced. FreeRDP ends the connection if the server asks for one anyway.
+	CLIPRDR_GENERAL_CAPABILITY_SET general = { .capabilitySetType = CB_CAPSTYPE_GENERAL,
+		                                       .capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN,
+		                                       .version = CB_CAPS_VERSION_2,
+		                                       .generalFlags = CB_USE_LONG_FORMAT_NAMES };
+	const CLIPRDR_CAPABILITIES capabilities = { .cCapabilitiesSets = 1,
+		                                        .capabilitySets =
+		                                            (CLIPRDR_CAPABILITY_SET *)&general };
+	const UINT result = clip->ClientCapabilities(clip, &capabilities);
+	pthread_mutex_lock(&rdp->lock);
+	rdp->clip_ready = rdp->clip_offer = true; // the protocol wants a list now, even if empty
+	SetEvent(rdp->wake);
+	pthread_mutex_unlock(&rdp->lock);
+	return result;
+}
+
+static UINT clip_ask(CliprdrClientContext *clip)
+{
+	const CLIPRDR_FORMAT_DATA_REQUEST request = { .requestedFormatId = CF_UNICODETEXT };
+	return clip->ClientFormatDataRequest(clip, &request);
+}
+
+static UINT clip_server_formats(CliprdrClientContext *clip, const CLIPRDR_FORMAT_LIST *list)
+{
+	fairlead_rdp *rdp = clip->custom;
+	const CLIPRDR_FORMAT_LIST_RESPONSE response = { .common.msgType = CB_FORMAT_LIST_RESPONSE,
+		                                            .common.msgFlags = CB_RESPONSE_OK };
+	const UINT result = clip->ClientFormatListResponse(clip, &response);
+	if (result != CHANNEL_RC_OK)
+		return result;
+
+	// The server's clipboard has new content, so it has no use for our older text.
+	pthread_mutex_lock(&rdp->lock);
+	if (!rdp->clip_offer) {
+		wipe_free_bytes(rdp->clip_local, rdp->clip_local_len);
+		rdp->clip_local = NULL;
+		rdp->clip_local_len = 0;
+	}
+	pthread_mutex_unlock(&rdp->lock);
+
+	bool text = false;
+	for (UINT32 i = 0; i < list->numFormats; i++)
+		text = text || list->formats[i].formatId == CF_UNICODETEXT;
+	if (!text || !rdp->callbacks.clipboard)
+		return CHANNEL_RC_OK;
+	pthread_mutex_lock(&rdp->lock);
+	const bool ask = !rdp->clip_asked;
+	rdp->clip_asked = true;
+	rdp->clip_ask_again = !ask;
+	pthread_mutex_unlock(&rdp->lock);
+	return ask ? clip_ask(clip) : CHANNEL_RC_OK;
+}
+
+// Copies UTF-16 text up to the first NUL, with \r\n as \n and unpaired surrogates as
+// U+FFFD. `text` may be unaligned. NULL if there is no memory.
+static uint16_t *clean_text(const void *text, size_t units, size_t *clean_units)
+{
+	uint16_t *clean = malloc((units + 1) * 2);
+	if (!clean)
+		return NULL;
+	memcpy(clean, text, units * 2);
+	size_t out = 0;
+	for (size_t i = 0; i < units && clean[i] != 0; i++) {
+		const uint16_t unit = clean[i], next = i + 1 < units ? clean[i + 1] : 0;
+		if (unit == '\r' && next == '\n')
+			continue;
+		if ((unit & 0xFC00) == 0xD800 && (next & 0xFC00) == 0xDC00) {
+			clean[out++] = unit;
+			clean[out++] = next;
+			i++;
+		} else {
+			clean[out++] = (unit & 0xF800) == 0xD800 ? 0xFFFD : unit;
+		}
+	}
+	memset_s(clean + out, (units + 1 - out) * 2, 0, (units + 1 - out) * 2);
+	*clean_units = out;
+	return clean;
+}
+
+static UINT clip_server_data(CliprdrClientContext *clip, const CLIPRDR_FORMAT_DATA_RESPONSE *data)
+{
+	fairlead_rdp *rdp = clip->custom;
+	const size_t len = data->common.dataLen;
+	const bool good = (data->common.msgFlags & CB_RESPONSE_OK) &&
+	                  !(data->common.msgFlags & CB_RESPONSE_FAIL) && data->requestedFormatData &&
+	                  len > 0 && len % 2 == 0 && len <= MAX_CLIPBOARD_BYTES + 2;
+	size_t units = 0;
+	uint16_t *text = good ? clean_text(data->requestedFormatData, len / 2, &units) : NULL;
+
+	pthread_mutex_lock(&rdp->lock);
+	const bool expected = rdp->clip_asked;
+	const bool again = expected && rdp->clip_ask_again;
+	rdp->clip_asked = again;
+	rdp->clip_ask_again = false;
+	if (expected && !again && text && units > 0) { // `again`: this text is already outdated
+		wipe_free_bytes(rdp->clip_remote, rdp->clip_remote_units * 2);
+		rdp->clip_remote = text;
+		rdp->clip_remote_units = units;
+		SHA256((const uint8_t *)text, units * 2, rdp->clip_remote_hash);
+		rdp->clip_remote_seen = true;
+		text = NULL;
+		SetEvent(rdp->wake);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	wipe_free_bytes(text, text ? (len / 2 + 1) * 2 : 0);
+	return again ? clip_ask(clip) : CHANNEL_RC_OK;
+}
+
+static UINT clip_server_wants_data(CliprdrClientContext *clip,
+                                   const CLIPRDR_FORMAT_DATA_REQUEST *request)
+{
+	fairlead_rdp *rdp = clip->custom;
+	uint8_t *copy = NULL;
+	size_t len = 0;
+	pthread_mutex_lock(&rdp->lock);
+	if (request->requestedFormatId == CF_UNICODETEXT && rdp->clip_local) {
+		len = rdp->clip_local_len;
+		copy = malloc(len);
+		if (copy)
+			memcpy(copy, rdp->clip_local, len);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	const CLIPRDR_FORMAT_DATA_RESPONSE response = {
+		.common.msgType = CB_FORMAT_DATA_RESPONSE,
+		.common.msgFlags = copy ? CB_RESPONSE_OK : CB_RESPONSE_FAIL,
+		.common.dataLen = copy ? (UINT32)len : 0,
+		.requestedFormatData = copy,
+	};
+	const UINT result = clip->ClientFormatDataResponse(clip, &response);
+	wipe_free_bytes(copy, len);
+	return result;
+}
+
+// MARK: Clipboard, our side (on the connection's thread)
+
+static void send_clipboard_offer(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool offer = rdp->clip && rdp->clip_ready && rdp->clip_offer;
+	const bool has_text = rdp->clip_local != NULL;
+	if (offer)
+		rdp->clip_offer = false;
+	pthread_mutex_unlock(&rdp->lock);
+	if (!offer)
+		return;
+	CLIPRDR_FORMAT format = { .formatId = CF_UNICODETEXT };
+	const CLIPRDR_FORMAT_LIST list = { .common.msgType = CB_FORMAT_LIST,
+		                               .numFormats = has_text ? 1 : 0,
+		                               .formats = &format };
+	(void)rdp->clip->ClientFormatList(rdp->clip, &list);
+}
+
+static void deliver_clipboard(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	uint16_t *text = rdp->clip_remote;
+	const size_t units = rdp->clip_remote_units;
+	rdp->clip_remote = NULL;
+	rdp->clip_remote_units = 0;
+	pthread_mutex_unlock(&rdp->lock);
+	if (text && rdp->callbacks.clipboard)
+		rdp->callbacks.clipboard(rdp->ctx, text, units);
+	wipe_free_bytes(text, units * 2);
+}
+
+static void forget_clipboard(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	wipe_free_bytes(rdp->clip_local, rdp->clip_local_len);
+	wipe_free_bytes(rdp->clip_remote, rdp->clip_remote_units * 2);
+	rdp->clip_local = NULL;
+	rdp->clip_remote = NULL;
+	rdp->clip_local_len = rdp->clip_remote_units = 0;
+	pthread_mutex_unlock(&rdp->lock);
+}
+
+bool fairlead_rdp_set_clipboard(fairlead_rdp *rdp, const uint16_t *utf16, size_t units)
+{
+	if (!rdp || (!utf16 && units > 0) || units > FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS ||
+	    !rdp->options.share_clipboard)
+		return false;
+
+	size_t clean_units = 0;
+	uint16_t *clean = units > 0 ? clean_text(utf16, units, &clean_units) : NULL;
+	if (units > 0 && !clean)
+		return false;
+	uint8_t hash[SHA256_DIGEST_LENGTH] = { 0 };
+	size_t line_ends = 0;
+	if (clean)
+		SHA256((const uint8_t *)clean, clean_units * 2, hash);
+	for (size_t i = 0; i < clean_units; i++)
+		line_ends += clean[i] == '\n';
+
+	const size_t len = (clean_units + line_ends + 1) * 2;
+	uint16_t *windows = clean_units > 0 && len <= MAX_CLIPBOARD_BYTES + 2 ? malloc(len) : NULL;
+	bool taken = windows || clean_units == 0;
+	if (windows) {
+		size_t out = 0;
+		for (size_t i = 0; i < clean_units; i++) {
+			if (clean[i] == '\n')
+				windows[out++] = '\r';
+			windows[out++] = clean[i];
+		}
+		windows[out] = 0;
+	}
+	wipe_free_bytes(clean, clean ? (units + 1) * 2 : 0);
+
+	pthread_mutex_lock(&rdp->lock);
+	taken = taken && rdp->connected;
+	const bool echo = windows && rdp->clip_remote_seen &&
+	                  memcmp(hash, rdp->clip_remote_hash, sizeof(hash)) == 0;
+	if (taken && !echo) {
+		wipe_free_bytes(rdp->clip_local, rdp->clip_local_len);
+		rdp->clip_local = (uint8_t *)windows;
+		rdp->clip_local_len = windows ? len : 0;
+		rdp->clip_remote_seen = false;
+		rdp->clip_offer = true;
+		windows = NULL;
+		SetEvent(rdp->wake);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	wipe_free_bytes(windows, windows ? len : 0);
+	return taken;
+}
+
 // MARK: FreeRDP life cycle
+
+// Drops channel messages that are too long, instead of collecting them in memory. Every
+// part of a message carries the total, so the whole message is skipped.
+static BOOL limit_channel_data(freerdp *instance, UINT16 channel, const BYTE *data, size_t size,
+                               UINT32 flags, size_t total)
+{
+	if (total > MAX_CHANNEL_MESSAGE) {
+		fairlead_rdp *rdp = owner_of(instance->context);
+		pthread_mutex_lock(&rdp->lock);
+		rdp->clip_asked = rdp->clip_ask_again = false; // it may have been the answer
+		pthread_mutex_unlock(&rdp->lock);
+		return TRUE;
+	}
+	return ((context_t *)instance->context)
+	    ->receive_channel_data(instance, channel, data, size, flags, total);
+}
+
+// The only place a connection is opened, also for FreeRDP's own retries.
+static int connect_socket(rdpContext *context, rdpSettings *settings, const char *host, int port,
+                          DWORD timeout)
+{
+	const char *path = owner_of(context)->options.connect_path;
+	// FreeRDP takes a name that starts with "/" as a Unix socket, and then tries nothing else.
+	const int fd = ((context_t *)context)->tcp_connect(context, settings, path ? path : host, port,
+	                                                   timeout);
+	if (fd < 0)
+		return fd;
+	// FreeRDP does this for TCP only. Without it, writing to a tunnel that just closed would
+	// end the whole app.
+	const int on = 1, seconds = LOST_AFTER;
+	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) != 0) {
+		close(fd);
+		return -1;
+	}
+	// Keep-alive probes only cover a quiet connection. When data is under way, macOS would
+	// retry for minutes; this ends that as quickly.
+	if (!path)
+		(void)setsockopt(fd, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, &seconds, sizeof(seconds));
+	return fd;
+}
 
 static UINT display_caps(DispClientContext *disp, UINT32 monitors, UINT32 factor_a, UINT32 factor_b)
 {
@@ -602,6 +947,13 @@ static void channel_connected(void *context, const ChannelConnectedEventArgs *ev
 		rdp->disp = event->pInterface;
 		rdp->disp->custom = rdp;
 		rdp->disp->DisplayControlCaps = display_caps;
+	} else if (strcmp(event->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
+		rdp->clip = event->pInterface;
+		rdp->clip->custom = rdp;
+		rdp->clip->MonitorReady = clip_monitor_ready;
+		rdp->clip->ServerFormatList = clip_server_formats;
+		rdp->clip->ServerFormatDataRequest = clip_server_wants_data;
+		rdp->clip->ServerFormatDataResponse = clip_server_data;
 	} else {
 		freerdp_client_OnChannelConnectedEventHandler(context, event);
 	}
@@ -613,6 +965,8 @@ static void channel_disconnected(void *context, const ChannelDisconnectedEventAr
 	if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) {
 		rdp->disp = NULL;
 		rdp->disp_ready = false;
+	} else if (strcmp(event->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
+		rdp->clip = NULL;
 	} else {
 		freerdp_client_OnChannelDisconnectedEventHandler(context, event);
 	}
@@ -625,6 +979,17 @@ static BOOL pre_connect(freerdp *instance)
 	// must be noticed here.
 	if (is_cancelled(rdp) || !apply_settings(rdp, instance->context->settings))
 		return FALSE;
+
+	context_t *own = (context_t *)instance->context;
+	if (!own->tcp_connect) {
+		rdpTransportIo io = *freerdp_get_io_callbacks(instance->context);
+		own->tcp_connect = io.TCPConnect;
+		io.TCPConnect = connect_socket;
+		own->receive_channel_data = instance->ReceiveChannelData;
+		instance->ReceiveChannelData = limit_channel_data;
+		if (!freerdp_set_io_callbacks(instance->context, &io))
+			return FALSE;
+	}
 	return PubSub_SubscribeChannelConnected(instance->context->pubSub, channel_connected) >= 0 &&
 	       PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
 	                                           channel_disconnected) >= 0;
@@ -785,6 +1150,33 @@ static const char *detail(fairlead_rdp *rdp, fairlead_rdp_error error, UINT32 co
 		if (rdp->no_credentials)
 			return "A user name and password are needed.";
 	}
+	if (error == FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER) {
+		switch (GET_FREERDP_ERROR_TYPE(code)) {
+		case ERRINFO_IDLE_TIMEOUT:
+		case ERRINFO_IDLE_SESSION_LIMIT:
+			return "The session was idle for too long.";
+		case ERRINFO_LOGON_TIMEOUT:
+			return "The session reached its time limit.";
+		case ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION:
+			return "Someone else connected to this session.";
+		case ERRINFO_SERVER_DENIED_CONNECTION:
+			return "The computer refused the connection.";
+		case ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES:
+			return "This account is not allowed to connect remotely.";
+		case ERRINFO_LOGOFF_BY_USER:
+			return "The session was signed out.";
+		case ERRINFO_SERVER_SHUTDOWN:
+		case ERRINFO_SERVER_REBOOT:
+			return "The computer is shutting down or restarting.";
+		default:
+			break;
+		}
+	}
+	if (error == FAIRLEAD_RDP_ERROR_SECURITY_REFUSED && rdp->options.restricted_admin)
+		return "The computer does not offer Network Level Authentication with restricted admin, "
+		       "which this connection requires.";
+	if (error == FAIRLEAD_RDP_ERROR_TLS && rdp->options.require_tls13)
+		return "The computer does not support TLS 1.3, which this connection requires.";
 	if (error == FAIRLEAD_RDP_ERROR_SECURITY_REFUSED && !rdp->options.allow_no_nla)
 		return "The computer does not offer Network Level Authentication, which this "
 		       "connection requires.";
@@ -871,6 +1263,7 @@ static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
 		memset_s(events, count * sizeof(*events), 0, count * sizeof(*events));
 	free(events);
 	send_size(rdp);
+	send_clipboard_offer(rdp);
 	return ok;
 }
 
@@ -887,6 +1280,7 @@ static void run_session(fairlead_rdp *rdp, rdpContext *context)
 		ResetEvent(rdp->wake); // before reading the queue, so nothing is missed
 		if (!send_queued(rdp, context->input) || !freerdp_check_event_handles(context))
 			break;
+		deliver_clipboard(rdp);
 	}
 }
 
@@ -898,6 +1292,10 @@ static void destroy(fairlead_rdp *rdp)
 	free(rdp->domain);
 	free(rdp->folder);
 	free(rdp->folder_name);
+	free(rdp->balance);
+	free(rdp->program);
+	free(rdp->program_folder);
+	free(rdp->path);
 	if (rdp->queue)
 		memset_s(rdp->queue, rdp->queue_cap * sizeof(input_event), 0,
 		         rdp->queue_cap * sizeof(input_event));
@@ -967,6 +1365,7 @@ static void *connection_thread(void *argument)
 		rdp->context = NULL;
 		pthread_mutex_unlock(&rdp->lock);
 		freerdp_client_context_free(context);
+		forget_clipboard(rdp); // after FreeRDP's clipboard thread has ended
 	}
 	wipe_free(&rdp->password, rdp->password_len);
 
@@ -1000,6 +1399,40 @@ static bool copy_text(char **to, const char *from)
 {
 	*to = from ? strdup(from) : NULL;
 	return !from || *to;
+}
+
+static bool has_control_characters(const char *text)
+{
+	for (; *text; text++)
+		if ((unsigned char)*text < 0x20 || *text == 0x7F)
+			return true;
+	return false;
+}
+
+// Contradictions are refused, so that no wish for more security is dropped silently.
+static bool options_fit(const fairlead_rdp_options *o)
+{
+	const uint32_t depth = o->color_depth;
+	if (depth != 8 && depth != 15 && depth != 16 && depth != 24 && depth != 32)
+		return false;
+	if (o->network_type > CONNECTION_TYPE_LAN || o->audio_quality > 2)
+		return false;
+	if (o->require_tls13 && o->allow_tls10)
+		return false;
+	if (o->restricted_admin && o->allow_no_nla)
+		return false;
+	if (o->play_audio && o->play_audio_on_server)
+		return false;
+	if (o->connect_path) {
+		const size_t len = strlen(o->connect_path);
+		if (o->connect_path[0] != '/' || len >= sizeof(((struct sockaddr_un *)0)->sun_path) ||
+		    has_control_characters(o->connect_path))
+			return false;
+	}
+	// One line, because it goes into the first packet.
+	if (o->load_balance_info && has_control_characters(o->load_balance_info))
+		return false;
+	return !o->load_balance_info || strlen(o->load_balance_info) <= 256;
 }
 
 fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
@@ -1042,7 +1475,11 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	if (!rdp->wake || !rdp->host || !copy_text(&rdp->username, options->username) ||
 	    !copy_text(&rdp->domain, options->domain) ||
 	    !copy_text(&rdp->folder, options->share_folder) ||
-	    !copy_text(&rdp->folder_name, folder_name)) {
+	    !copy_text(&rdp->folder_name, folder_name) ||
+	    !copy_text(&rdp->balance, options->load_balance_info) ||
+	    !copy_text(&rdp->program, options->start_program) ||
+	    !copy_text(&rdp->program_folder, options->start_folder) ||
+	    !copy_text(&rdp->path, options->connect_path)) {
 		*error = FAIRLEAD_RDP_ERROR_INTERNAL;
 		destroy(rdp);
 		return NULL;
@@ -1054,6 +1491,14 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	o->domain = rdp->domain;
 	o->share_folder = rdp->folder;
 	o->share_folder_name = rdp->folder_name;
+	o->load_balance_info = rdp->balance;
+	o->start_program = rdp->program;
+	o->start_folder = rdp->program_folder;
+	o->connect_path = rdp->path;
+	if (o->color_depth == 0)
+		o->color_depth = 32;
+	if (o->network_type == 0)
+		o->network_type = CONNECTION_TYPE_LAN;
 	if (o->port == 0)
 		o->port = 3389;
 	if (o->width == 0 || o->height == 0) {
@@ -1070,7 +1515,7 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	    o->width > DISPLAY_CONTROL_MAX_MONITOR_WIDTH ||
 	    o->height < DISPLAY_CONTROL_MIN_MONITOR_HEIGHT ||
 	    o->height > DISPLAY_CONTROL_MAX_MONITOR_HEIGHT || o->scale_percent < 100 ||
-	    o->scale_percent > 500) {
+	    o->scale_percent > 500 || !options_fit(o)) {
 		destroy(rdp);
 		return NULL;
 	}
