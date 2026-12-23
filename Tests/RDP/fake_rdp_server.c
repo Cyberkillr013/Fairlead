@@ -248,7 +248,8 @@ static channel_t clipboard = { .name = "cliprdr", .receive = clipboard_receive }
 static channel_t dynamic = { .name = "drdynvc", .receive = dynamic_receive };
 
 // MS-RDPECLIP message types
-enum { READY = 1, LIST = 2, LIST_ANSWER = 3, ASK = 4, ANSWER = 5, CAPS = 7, ASK_FILE = 8, FILE_ANSWER = 9 };
+enum { READY = 1, LIST = 2, LIST_ANSWER = 3, ASK = 4, ANSWER = 5, CAPS = 7, ASK_FILE = 8, FILE_ANSWER = 9,
+       LOCK = 10, UNLOCK = 11 };
 enum { ANSWER_OK = 1, ANSWER_FAIL = 2, UNICODE_TEXT = 13 };
 
 static void clipboard_send(freerdp_peer *peer, uint16_t type, uint16_t flags, const void *data,
@@ -278,6 +279,8 @@ static void say_text(const uint8_t *utf16, size_t len)
 	SAY("clipboard %zu bytes: %s", len, line);
 }
 
+#include "fake_file_paste.h"
+
 static void clipboard_receive(freerdp_peer *peer, const uint8_t *data, size_t len)
 {
 	if (len < 8)
@@ -289,15 +292,24 @@ static void clipboard_receive(freerdp_peer *peer, const uint8_t *data, size_t le
 	case LIST: {
 		// Entries: id, then a name in UTF-16 with terminator
 		bool text = false;
+		paste.format = 0;
 		for (size_t at = 0; at + 6 <= len;) {
 			text = text || read32(body + at) == UNICODE_TEXT;
+			const char wanted[] = "F\0i\0l\0e\0G\0r\0o\0u\0p\0D\0e\0s\0c\0r\0i\0p\0t\0o\0r\0W\0\0";
+			if (at + 4 + sizeof(wanted) <= len &&
+			    memcmp(body + at + 4, wanted, sizeof(wanted)) == 0)
+				paste.format = read32(body + at);
 			at += 4;
 			while (at + 2 <= len && (body[at] || body[at + 1]))
 				at += 2;
 			at += 2;
 		}
 		S->offered_text = text;
-		clipboard_send(peer, LIST_ANSWER, ANSWER_OK, NULL, 0);
+		S->offered_files = paste.format != 0;
+		if (paste.format != 0)
+			SAY("files on offer");
+		if (!S->hold_lists)
+			clipboard_send(peer, LIST_ANSWER, S->refuse_lists ? ANSWER_FAIL : ANSWER_OK, NULL, 0);
 		S->offers++;
 		if (text && talking)
 			S->ask_format = UNICODE_TEXT;
@@ -310,7 +322,12 @@ static void clipboard_receive(freerdp_peer *peer, const uint8_t *data, size_t le
 			clipboard_send(peer, ANSWER, ANSWER_FAIL, NULL, 0);
 		S->text_requests++;
 		break;
+	case CAPS:
+		S->client_clip_flags = len >= 16 ? (int)read32(body + 12) : 0;
+		break;
 	case ANSWER:
+		if (paste_got_list(peer, (flags & ANSWER_OK) != 0, body, len))
+			break;
 		S->answer_failed = (flags & ANSWER_OK) == 0;
 		S->answer_len = (uint32_t)MIN(len, FAKE_BUFFER);
 		memcpy(S->answer, body, S->answer_len);
@@ -319,6 +336,12 @@ static void clipboard_receive(freerdp_peer *peer, const uint8_t *data, size_t le
 		S->answers++;
 		break;
 	case FILE_ANSWER:
+		if (paste_got_part(peer, (flags & ANSWER_OK) != 0, body, len))
+			break;
+		S->file_answer_stream = len >= 4 ? (int)read32(body) : -1;
+		S->file_answer_len = len >= 4 ? (int)len - 4 : 0;
+		if (len > 4)
+			memcpy(S->answer, body + 4, MIN(len - 4, FAKE_BUFFER));
 		S->file_failed = (flags & ANSWER_OK) == 0;
 		S->file_answers++;
 		break;
@@ -651,7 +674,10 @@ static BOOL on_activate(freerdp_peer *peer)
 		find_channel(s, &dynamic);
 		S->clipboard_joined = clipboard.id != 0;
 		if (clipboard.id != 0) {
-			const uint32_t caps[] = { 1, 1 | 12 << 16, 2, 0x02 | 0x04 | 0x10 }; // claims files
+			if (S->clip_flags == 0)
+				S->clip_flags = CLIP_LONG_NAMES | CLIP_STREAMS | CLIP_NO_PATHS | CLIP_LOCKS |
+				                CLIP_HUGE;
+			const uint32_t caps[] = { 1, 1 | 12 << 16, 2, (uint32_t)S->clip_flags };
 			clipboard_send(peer, CAPS, 0, caps, sizeof(caps));
 			clipboard_send(peer, READY, 0, NULL, 0);
 			S->clipboard_ready++;
@@ -693,7 +719,6 @@ static bool held[512]; // by scancode
 
 static BOOL on_key(rdpInput *input, UINT16 flags, UINT8 code)
 {
-	(void)input;
 	const int full = code | (flags & KBD_FLAGS_EXTENDED);
 	const bool down = !(flags & KBD_FLAGS_RELEASE);
 	if (held[full] != down)
@@ -705,6 +730,8 @@ static BOOL on_key(rdpInput *input, UINT16 flags, UINT8 code)
 	} else {
 		S->key = full;
 		S->keys_down++;
+		if (full == 0x2F && (held[0x1D] || held[0x11D]) && paste.format != 0)
+			paste_start(input->context->peer); // Ctrl+V
 	}
 	SAY("key %s 0x%03X", flags & KBD_FLAGS_RELEASE ? "up" : "down", full);
 	return TRUE;
@@ -756,13 +783,23 @@ static void act_on_clipboard_wishes(freerdp_peer *peer)
 	}
 	if (S->ask_format) {
 		const uint32_t format = (uint32_t)S->ask_format;
-		clipboard_send(peer, ASK, 0, &format, 4);
+		for (int i = 0; i < MAX(S->ask_times, 1); i++)
+			clipboard_send(peer, ASK, 0, &format, 4);
 		S->ask_format = 0;
 	}
 	if (S->ask_file) {
 		const uint32_t request[] = { 1, 0, 1, 0, 0, 8 };
-		clipboard_send(peer, ASK_FILE, 0, request, sizeof(request));
+		for (int i = 0; i < S->ask_file; i++) {
+			if (S->file_ask_len == 0)
+				clipboard_send(peer, ASK_FILE, 0, request, sizeof(request));
+			else
+				clipboard_send(peer, ASK_FILE, 0, S->file_ask, (uint32_t)S->file_ask_len);
+		}
 		S->ask_file = 0;
+	}
+	if (S->paste) {
+		S->paste = 0;
+		paste_start(peer);
 	}
 	if (S->send_raw) {
 		send_message(peer, &clipboard, S->raw, S->raw_len);
@@ -859,6 +896,7 @@ static void serve(int fd)
 	input->KeyboardEvent = on_key;
 	input->UnicodeKeyboardEvent = on_unicode;
 	clipboard.id = dynamic.id = 0;
+	paste_reset();
 	graphics_on = active = false;
 	painting.running = next_size.waiting = false;
 	memset(held, 0, sizeof(held));

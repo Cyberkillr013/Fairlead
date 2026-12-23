@@ -7,6 +7,7 @@
 
     Scripts/build-rdp.sh   # OpenSSL and FreeRDP into Generated/rdp (git-ignored), about a minute
     Scripts/test-rdp.sh    # fake server and real login tests on 127.0.0.1
+    RDP_SANITIZER=thread Scripts/test-rdp.sh rdp_file_tests   # looks for data races
 
 Versions and SHA-256 hashes are pinned at the top of `build-rdp.sh`. To update, change both,
 and compare the hash with the publisher's `.sha256` file. After an update, read the changes to
@@ -27,7 +28,8 @@ to limit parallel jobs.
 | TLS 1.2 or newer | `TLSMinVersion`, `TlsSecLevel` 2; lowered by `allow_tls10`, raised by `require_tls13` |
 | Restricted admin is never dropped silently | FreeRDP refuses servers that do not confirm it; sends empty credentials |
 | A tunnel is never bypassed | `TCPConnect` is ours and uses `connect_path` for every attempt |
-| The clipboard carries text only, when asked for | `ClipboardFeatureMask` without files; size limits in the wrapper |
+| The clipboard carries text, and files only to the server, when asked for | `ClipboardFeatureMask` without files from the server; size limits in the wrapper |
+| The server reads only files on offer, inside their announced size | `answer_file_request`; see "Files for the server" |
 | No redirect to another computer | `Redirect` callback refuses |
 | Environment, plugins and shell commands have no effect | header forced into every file by `build-rdp.sh` |
 
@@ -58,6 +60,27 @@ input is kept back until the session is active again.
 After `resize()` the picture starts out black. `frame.complete` tells when all of it has been
 painted once.
 
+## Files for the server
+
+`fairlead_rdp_offer_files` puts files on the server's clipboard (MS-RDPECLIP, `FileGroupDescriptorW`
+and `FileContents`). The server gets names, sizes and times, and then asks for parts by index and
+offset. `read_file` is called on a thread of its own, one call at a time.
+
+- **Who may read what.** Only the current offer, only after the server has accepted it. Each request
+  is checked when it arrives, before every megabyte that is read, and once more before its answer
+  is sent. Anything else gets a failure as its answer. A file that became shorter fails too.
+- **Locks.** We announce clipboard locks, because then a server labels its requests, but a lock keeps
+  nothing alive. It only records which offer the label stands for. A copy that is still running
+  from an older offer therefore fails, instead of going on with the bytes of a newer file. The price:
+  copying something else, on either side, ends a copy that is under way.
+- **Limits.** 10000 files; 8 MB in one request (more is refused, because a shorter answer could
+  pass for the end of the file); 256 waiting file requests and 16 waiting requests for clipboard
+  data. A server that goes beyond the last two is disconnected, and so is one that asks for a file
+  when none was ever offered. One answer is read ahead while another is being sent, and the next is
+  handed to FreeRDP only when it has nothing left to send.
+- **Slow networks.** FreeRDP sends an answer in one go. A server that asks for megabytes at a time
+  over a slow line holds up the picture for as long as each answer takes.
+
 ## Limits on what a server may do
 
 A desktop of size 0, of more than 8192 on a side, or of more than 8192 x 4320 pixels ends the
@@ -77,7 +100,7 @@ cannot make sense of. Other channel messages are limited to 16 MB.
   there is a gateway to test against.
 - **Connection brokers**, because redirects are refused (see above).
 - **Idle limit**: FreeRDP has none for clients. The app can count input itself.
-- **Clipboard files, pictures and HTML**. Text is fetched as soon as the server offers it.
+- **Files from the server, pictures and HTML** on the clipboard. Text is fetched as soon as the server offers it.
 
 ## Trying the app without a server
 
