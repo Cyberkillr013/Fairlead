@@ -75,6 +75,13 @@ typedef struct {
 	uint16_t a, b;
 } input_event;
 
+enum { RELEASES = 32 };
+typedef struct {
+	input_event event;
+	uint16_t what;
+	uint64_t at_ms; // 0 = none
+} release_t;
+
 typedef struct {
 	rdpClientContext common; // must be first
 	struct fairlead_rdp *owner;
@@ -114,6 +121,9 @@ struct fairlead_rdp {
 	// Only touched on the connection's thread.
 	DispClientContext *disp;
 	CliprdrClientContext *clip;
+	release_t releases[RELEASES];
+	int next_release;
+	bool reactivated;
 	graphics_t *graphics;
 	uint64_t max_area; // the server's own limit in pixels, 0 = unknown
 	// The size request under way.
@@ -720,6 +730,8 @@ static BOOL desktop_resize(rdpContext *context)
 	if (!gdi_resize(context->gdi, width, height)) // keeps the picture if nothing changed
 		return FALSE;
 	size_answered(rdp, width, height);
+	if (!freerdp_is_active_state(context))
+		rdp->reactivated = true;
 	if (changed) {
 		start_picture(rdp);
 		report_size(rdp, gdi);
@@ -822,10 +834,7 @@ static UINT limited_create(RdpgfxClientContext *gfx, const RDPGFX_CREATE_SURFACE
 {
 	rdpContext *context = graphics_context(gfx);
 	graphics_t *g = owner_of(context)->graphics;
-	if (g->surfaces[surface->surfaceId] != 0) { // FreeRDP would lose the old one's memory
-		const RDPGFX_DELETE_SURFACE_PDU old = { .surfaceId = surface->surfaceId };
-		(void)limited_remove(gfx, &old);
-	}
+	// FreeRDP has just called limited_remove for this id, in case it was in use.
 	const uint32_t pixels = (uint32_t)surface->width * surface->height + ITEM_EXTRA_PIXELS;
 	if (!desktop_fits(surface->width, surface->height) ||
 	    g->surface_pixels + pixels > MAX_SURFACE_PIXELS) {
@@ -1523,6 +1532,62 @@ static DWORD send_size(fairlead_rdp *rdp, rdpContext *context)
 	return INFINITE;
 }
 
+static bool send_event(rdpInput *input, const input_event *e)
+{
+	switch (e->type) {
+	case INPUT_MOUSE:
+		return freerdp_input_send_mouse_event(input, e->flags, e->a, e->b);
+	case INPUT_MOUSE_EXTENDED:
+		return freerdp_input_send_extended_mouse_event(input, e->flags, e->a, e->b);
+	case INPUT_KEY:
+		return freerdp_input_send_keyboard_event_ex(input, e->flags & 1, (e->flags & 2) != 0, e->a);
+	case INPUT_UNICODE:
+		return freerdp_input_send_unicode_keyboard_event(input, e->flags, e->a);
+	case INPUT_FOCUS:
+		return freerdp_input_send_focus_in_event(input, e->flags);
+	}
+	return true;
+}
+
+// Remembers keys and mouse buttons that were just released, see repeat_releases.
+static void note_release(fairlead_rdp *rdp, const input_event *e)
+{
+	bool down;
+	uint16_t what; // which key or button
+	const uint16_t buttons = PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3;
+	if (e->type == INPUT_KEY) {
+		what = e->a;
+		down = e->flags & 1;
+	} else if (e->type == INPUT_MOUSE && (e->flags & buttons)) {
+		what = e->flags & buttons;
+		down = e->flags & PTR_FLAGS_DOWN;
+	} else if (e->type == INPUT_MOUSE_EXTENDED) {
+		what = e->flags & (PTR_XFLAGS_BUTTON1 | PTR_XFLAGS_BUTTON2);
+		down = e->flags & PTR_XFLAGS_DOWN;
+	} else {
+		return;
+	}
+	for (int i = 0; i < RELEASES; i++)
+		if (rdp->releases[i].event.type == e->type && rdp->releases[i].what == what)
+			rdp->releases[i].at_ms = 0;
+	if (!down) {
+		rdp->releases[rdp->next_release] =
+		    (release_t){ .event = *e, .what = what, .at_ms = now_ns() / 1000000 };
+		rdp->next_release = (rdp->next_release + 1) % RELEASES;
+	}
+}
+
+// A server that deactivates the session to change its size ignores what is on its way at
+// that moment. A lost release would leave a key or button held down, so the latest ones
+// are sent again; releasing something twice does nothing.
+static void repeat_releases(fairlead_rdp *rdp, rdpInput *input)
+{
+	const uint64_t now = now_ns() / 1000000;
+	for (int i = 0; i < RELEASES; i++)
+		if (rdp->releases[i].at_ms != 0 && now - rdp->releases[i].at_ms < 2000)
+			(void)send_event(input, &rdp->releases[i].event);
+}
+
 static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
 {
 	pthread_mutex_lock(&rdp->lock);
@@ -1532,27 +1597,13 @@ static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
 	rdp->queue_len = rdp->queue_cap = 0;
 	pthread_mutex_unlock(&rdp->lock);
 
+	if (rdp->reactivated)
+		repeat_releases(rdp, input);
+	rdp->reactivated = false;
 	bool ok = true;
 	for (size_t i = 0; ok && i < count; i++) {
-		const input_event *e = &events[i];
-		switch (e->type) {
-		case INPUT_MOUSE:
-			ok = freerdp_input_send_mouse_event(input, e->flags, e->a, e->b);
-			break;
-		case INPUT_MOUSE_EXTENDED:
-			ok = freerdp_input_send_extended_mouse_event(input, e->flags, e->a, e->b);
-			break;
-		case INPUT_KEY:
-			ok = freerdp_input_send_keyboard_event_ex(input, e->flags & 1, (e->flags & 2) != 0,
-			                                          e->a);
-			break;
-		case INPUT_UNICODE:
-			ok = freerdp_input_send_unicode_keyboard_event(input, e->flags, e->a);
-			break;
-		case INPUT_FOCUS:
-			ok = freerdp_input_send_focus_in_event(input, e->flags);
-			break;
-		}
+		note_release(rdp, &events[i]);
+		ok = send_event(input, &events[i]);
 	}
 	// May hold typed passwords.
 	if (events)
@@ -1609,6 +1660,7 @@ static void destroy(fairlead_rdp *rdp)
 	free(rdp->graphics);
 	pthread_cond_destroy(&rdp->changed);
 	pthread_mutex_destroy(&rdp->lock);
+	memset_s(rdp, sizeof(*rdp), 0, sizeof(*rdp)); // the last keys
 	free(rdp);
 }
 

@@ -92,8 +92,8 @@ static void frame(void *ctx, const fairlead_rdp_frame *frame)
 	if ((int)frame->width != c->width || (int)frame->height != c->height)
 		c->wrong_size_frames++;
 	if (frame->complete && !c->is_complete) {
-		// The fake picture's upper three quarters have no black pixel.
-		for (uint32_t y = 0; y < frame->height * 3 / 4; y++) {
+		// No pixel of the fake desktop is black, so black means "not painted yet".
+		for (uint32_t y = 0; y < frame->height; y++) {
 			const uint8_t *row = frame->pixels + y * frame->stride;
 			for (uint32_t x = 0; x < frame->width; x++) {
 				if (!row[x * 4] && !row[x * 4 + 1] && !row[x * 4 + 2]) {

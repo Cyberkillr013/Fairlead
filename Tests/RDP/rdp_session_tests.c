@@ -22,6 +22,7 @@
 #include <openssl/sha.h>
 
 #include "session_client.h"
+#include "test_desktop.h"
 
 // Counts copies of a text in this process's writable memory, also in freed blocks.
 static int copies_in_memory(bool wide)
@@ -85,7 +86,7 @@ static void test_login_and_session(void)
 	CHECK(c.last.width == 800 && c.last.height == 600 && c.last.stride >= 800 * 4);
 	CHECK(c.last.dirty_x == 40 && c.last.dirty_y == 60);
 	CHECK(c.last.dirty_width == 32 && c.last.dirty_height == 32);
-	CHECK(c.pixel[0] == 0x11 && c.pixel[1] == 0x22 && c.pixel[2] == 0xEE);
+	CHECK((uint32_t)(c.pixel[0] | c.pixel[1] << 8 | c.pixel[2] << 16) == TEST_DESKTOP_MARK);
 
 	fairlead_rdp_mouse_move(rdp, 123, 45);
 	fairlead_rdp_scroll(rdp, -120, 0);

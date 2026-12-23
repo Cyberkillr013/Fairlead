@@ -44,6 +44,27 @@ Compare it with the one saved for the host.
 makes sense. `ENDED_BY_SERVER` means the server said goodbye (signed out, idle, taken over,
 restarting): it does not. A dead network is noticed after about ten seconds.
 
+## Following the window size
+
+`fairlead_rdp_request_size` can be called on every step of a window drag. The wrapper sends at most
+one request every 250 ms and normally waits for the answer. A request without an answer may be
+overtaken by a newer one after 1 s and is repeated after 3 s, three times in all. FreeRDP's own
+clients wait 200 to 500 ms between two requests.
+
+The server answers in one of two ways, and the app sees no difference: it resets the graphics
+pipeline (current Windows), or it deactivates and reactivates the session. In the second case,
+input is kept back until the session is active again.
+
+After `resize()` the picture starts out black. `frame.complete` tells when all of it has been
+painted once.
+
+## Limits on what a server may do
+
+A desktop of size 0, of more than 8192 on a side, or of more than 8192 x 4320 pixels ends the
+connection with `PICTURE_REFUSED`, before memory is allocated for it. So does a graphics pipeline
+that keeps more than 425 MB of surfaces or 134 MB of cache, or that sends something FreeRDP
+cannot make sense of. Other channel messages are limited to 16 MB.
+
 ## Not possible yet
 
 - **Remote credential guard** needs Kerberos, which is not compiled in. There is no option for it.

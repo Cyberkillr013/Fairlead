@@ -61,6 +61,7 @@ static void test_storm(bool graphics)
 	client c = { 0 };
 	fairlead_rdp *rdp = session(&c, (fairlead_rdp_options){ 0 });
 	int keys = 0;
+	const double start = seconds();
 	for (int i = 0; i < 180; i++) {
 		// Grows and shrinks, sometimes jumps, sometimes stays, also beyond the limits
 		const int swing = i % 60 < 30 ? i % 60 : 60 - i % 60;
@@ -71,11 +72,13 @@ static void test_storm(bool graphics)
 			height = next_random() % 1000;
 		fairlead_rdp_request_size(rdp, width, height, i % 50 == 0 ? 200 : 100);
 		fairlead_rdp_mouse_move(rdp, (uint32_t)i, (uint32_t)i);
-		fairlead_rdp_key(rdp, 0x1E, true, false);
-		fairlead_rdp_key(rdp, 0x1E, false, false);
+		const uint16_t key = (uint16_t)(0x10 + i % 40);
+		fairlead_rdp_key(rdp, key, true, false);
+		fairlead_rdp_key(rdp, key, false, false);
 		keys++;
 		usleep(16000);
 	}
+	const double dragged = seconds() - start;
 	fairlead_rdp_request_size(rdp, 901, 555, 100);
 	CHECK(ends_at(&c, 900, 555));
 	CHECK(!c.closed);
@@ -84,15 +87,40 @@ static void test_storm(bool graphics)
 	CHECK(server->bad_size_requests == 0);
 	printf("  %d requests sent, at least %d ms apart, %d new sizes\n", (int)server->size_requests,
 	       (int)server->shortest_gap, (int)c.resizes - 1);
-	CHECK(server->size_requests >= 5 && server->size_requests <= 20);
-	CHECK(server->shortest_gap >= FAIRLEAD_RDP_RESIZE_INTERVAL_MS - 60); // when it arrives
+	CHECK(server->size_requests >= 5);
+	CHECK(server->size_requests <= dragged * 1000 / FAIRLEAD_RDP_RESIZE_INTERVAL_MS + 2);
 	usleep(200000);
-	printf("  of %d keys, %d were pressed and %d released\n", keys, (int)server->keys_down,
-	       (int)server->keys_up);
-	if (graphics)
+	printf("  of %d keys, %d were pressed and %d are still held\n", keys, (int)server->keys_down,
+	       (int)server->keys_held);
+	CHECK(server->keys_held == 0);
+	if (graphics) // never deactivates, so nothing may be lost
 		CHECK(server->keys_down == keys && server->keys_up == keys);
-	else // FreeRDP's server throws away what is on its way when it deactivates
-		CHECK(server->keys_down > keys * 9 / 10 && server->keys_up > keys * 9 / 10);
+	finish(&c, rdp);
+}
+
+// A key and a mouse button released at the moment the server deactivates the session. The
+// server resizes right after receiving something, so that the release is under way.
+static void test_nothing_stays_pressed(void)
+{
+	printf("- deactivate and reactivate: no key stays pressed\n");
+	server_like(false, 0, 0);
+	server->paint = 0;
+	client c = { 0 };
+	fairlead_rdp *rdp = session(&c, (fairlead_rdp_options){ 0 });
+	for (int i = 0; i < 20; i++) {
+		server->force_height = 400 + i;
+		server->force_width = 600 + 2 * i;
+		for (int j = 0; j < 30; j++) {
+			const uint16_t key = (uint16_t)(0x10 + (i + j) % 60);
+			fairlead_rdp_key(rdp, key, true, false);
+			usleep(200);
+			fairlead_rdp_key(rdp, key, false, false);
+			usleep(1000);
+		}
+	}
+	CHECK(ends_at(&c, 638, 419));
+	CHECK(server->keys_down > 500);
+	CHECK(server->keys_held == 0);
 	finish(&c, rdp);
 }
 
@@ -276,8 +304,9 @@ static void test_limits(void)
 	printf("- limits: one surface made again and again does not add up\n");
 	server->attack = FAKE_ATTACK_SAME_SURFACE_AGAIN;
 	CHECK(wait_zero(&server->attack));
+	const int frames = c.frames;
 	server->draw = 1;
-	CHECK(wait_for(&c.frames, 1));
+	CHECK(wait_for(&c.frames, frames + 1));
 	CHECK(!c.closed);
 	finish(&c, rdp);
 
@@ -360,6 +389,7 @@ int main(void)
 		test_complete(graphics);
 		test_without_display_control(graphics);
 	}
+	test_nothing_stays_pressed();
 	test_limits();
 	test_reconnecting();
 

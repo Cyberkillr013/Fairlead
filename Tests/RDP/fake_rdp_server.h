@@ -57,7 +57,7 @@ typedef struct {
 	// What happened.
 	atomic_int connections, logins, activated, disconnected;
 	atomic_int mouse_x, mouse_y, wheel, key, key_released, unicode;
-	atomic_int keys_down, keys_up;
+	atomic_int keys_down, keys_up, keys_held; // events, and keys down right now
 	atomic_int asked_width, asked_height, asked_scale; // size the client asked for
 	atomic_int size_requests, bad_size_requests;
 	atomic_int shortest_gap; // milliseconds between two size requests

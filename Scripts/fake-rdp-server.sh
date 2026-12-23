@@ -3,8 +3,9 @@
 # Usage: fake-rdp-server.sh <port-file>
 #
 # Prints address, user, password and the SHA-256 of its two certificates, then every login,
-# key, mouse event, size change and clipboard text. The picture is colour bars with a white F;
-# a click leaves a red square. Runs until interrupted. Type commands on its input:
+# key, mouse event, size change and clipboard text. It shows a plain made-up desktop
+# (Tests/RDP/test_desktop.h; Scripts/check-rdp-picture.sh compares a picture with it), and a
+# click leaves a small blue square. Runs until interrupted. Type commands on its input:
 #   cert 1 | cert 2    certificate for the next connections
 #   drop               reset the connection, as if the network failed
 #   logoff | takeover  end the session properly
@@ -18,7 +19,7 @@
 #   graphics on|off    graphics pipeline as on Windows, for the next connections (on)
 #   quit
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n '2,20p' "$0" | cut -c3-; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,21p' "$0" | cut -c3-; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 rdp="$root/Generated/rdp"
 [ -f "$rdp/stamp" ] || { echo "Run Scripts/build-rdp.sh first" >&2; exit 1; }

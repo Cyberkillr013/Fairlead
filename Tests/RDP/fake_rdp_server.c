@@ -1,4 +1,5 @@
 #include "fake_rdp_server.h"
+#include "test_desktop.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -110,21 +111,6 @@ int fake_server_prepare(fake_server *server, const char *folder)
 
 // MARK: Picture
 
-// Colour bars above a grey ramp, with a white F in the middle: shows at a glance whether
-// colours, orientation and size are right. In blue, green, red, unused.
-static uint32_t picture(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
-{
-	static const uint32_t bars[8] = { 0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00,
-		                              0xFF00FF, 0xFF0000, 0x0000FF, 0x202020 };
-	const uint32_t unit = height / 12, left = width / 2 - 2 * unit, top = height / 4;
-	const uint32_t fx = (x - left) / (unit ? unit : 1), fy = (y - top) / (unit ? unit : 1);
-	if (x >= left && y >= top && fx < 4 && fy < 6 && (fx == 0 || fy == 0 || (fy == 2 && fx < 3)))
-		return 0xFFFFFF;
-	if (y < height * 3 / 4)
-		return bars[x * 8 / width];
-	return (x * 255 / width) * 0x010101;
-}
-
 enum { TILE = 64 };
 static uint32_t desktop_width, desktop_height;
 static bool active;       // false while the session is being reactivated
@@ -195,7 +181,8 @@ static void go_on_painting(freerdp_peer *peer)
 	const uint32_t due = passed >= duration ? painting.tiles
 	                                        : (uint32_t)(painting.tiles * passed / duration);
 	const uint32_t across = (desktop_width + TILE - 1) / TILE;
-	for (; painting.tile < due; painting.tile++) {
+	// A client that is slow, or gone, must not make the queue grow without end.
+	for (; painting.tile < due && !peer->IsWriteBlocked(peer); painting.tile++) {
 		uint32_t pixels[TILE * TILE];
 		const uint32_t left = painting.tile % across * TILE, top = painting.tile / across * TILE;
 		const uint32_t w = MIN(TILE, desktop_width - left), h = MIN(TILE, desktop_height - top);
@@ -214,7 +201,7 @@ static void draw_square(freerdp_peer *peer, uint32_t left, uint32_t top)
 	enum { SIDE = 32 };
 	uint32_t pixels[SIDE * SIDE];
 	for (int i = 0; i < SIDE * SIDE; i++)
-		pixels[i] = 0xEE2211;
+		pixels[i] = TEST_DESKTOP_MARK;
 	if (left + SIDE <= desktop_width && top + SIDE <= desktop_height)
 		send_tile(peer, left, top, SIDE, SIDE, pixels);
 }
@@ -702,10 +689,16 @@ static BOOL on_mouse(rdpInput *input, UINT16 flags, UINT16 x, UINT16 y)
 	return TRUE;
 }
 
+static bool held[512]; // by scancode
+
 static BOOL on_key(rdpInput *input, UINT16 flags, UINT8 code)
 {
 	(void)input;
 	const int full = code | (flags & KBD_FLAGS_EXTENDED);
+	const bool down = !(flags & KBD_FLAGS_RELEASE);
+	if (held[full] != down)
+		S->keys_held += down ? 1 : -1;
+	held[full] = down;
 	if (flags & KBD_FLAGS_RELEASE) {
 		S->key_released = full;
 		S->keys_up++;
@@ -868,6 +861,8 @@ static void serve(int fd)
 	clipboard.id = dynamic.id = 0;
 	graphics_on = active = false;
 	painting.running = next_size.waiting = false;
+	memset(held, 0, sizeof(held));
+	S->keys_held = 0;
 	if (!peer->Initialize(peer))
 		_exit(5);
 
