@@ -3,7 +3,7 @@ import FairleadKit
 
 /// Adds or edits a connection or folder.
 struct Editor: View {
-    enum Page: String, CaseIterable { case connection = "Connection", session = "Session", security = "Security" }
+    enum Page: String, CaseIterable { case connection = "Connection", session = "Session", more = "More", security = "Security" }
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -12,6 +12,9 @@ struct Editor: View {
     @ViewState private var inheritsPassword: Bool
     @ViewState private var password = ""
     @ViewState private var removesPassword = false
+    @ViewState private var inheritsGatewayPassword: Bool
+    @ViewState private var gatewayPassword = ""
+    @ViewState private var removesGatewayPassword = false
     @ViewState private var port: String
     @ViewState private var problem = ""
     private let original: Item
@@ -20,29 +23,30 @@ struct Editor: View {
         original = item
         _item = ViewState(initialValue: item)
         _inheritsPassword = ViewState(initialValue: item.own[.password] == nil)
+        _inheritsGatewayPassword = ViewState(initialValue: item.own[.gatewayPassword] == nil)
         _port = ViewState(initialValue: String(item.port))
     }
 
     private var isNew: Bool { original.id.isEmpty }
-    private var hasSavedPassword: Bool { original.own[.password] == PasswordMode.saved && !removesPassword }
 
     var body: some View {
         VStack(spacing: 0) {
             Text((isNew ? "New " : "Edit ") + (item.isFolder ? "Folder" : "Connection"))
                 .font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
                 .padding([.horizontal, .top], 22).padding(.bottom, 10)
-            if !item.isFolder {
-                Picker("Page", selection: $page) { ForEach(Page.allCases, id: \.self) { Text($0.rawValue) } }
-                    .pickerStyle(.segmented).labelsHidden().buttonSizing(.flexible).padding(.horizontal, 22)
+            Picker("Page", selection: $page) {
+                ForEach(Page.allCases.filter { $0 != .security || !item.isFolder }, id: \.self) { Text($0.rawValue) }
             }
+            .pickerStyle(.segmented).labelsHidden().buttonSizing(.flexible).padding(.horizontal, 22)
             Form {
                 switch page {
-                case .connection: general; signIn; if item.isFolder { session }
-                case .session: session
+                case .connection: general; signIn
+                case .session: review; groups(["Display", "Performance", "Sharing", "Session", "SSH", "Tunnel"])
+                case .more: details; groups(["Gateway", "Appearance"])
                 case .security: security
                 }
             }
-            .formStyle(.grouped).scrollContentBackground(.hidden).frame(height: 400)
+            .formStyle(.grouped).scrollContentBackground(.hidden).frame(height: 430)
             HStack {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer()
@@ -53,6 +57,9 @@ struct Editor: View {
         }
         .frame(width: 520)
         .tint(.accentFill)
+        #if DEBUG
+        .onAppear { if let start = DebugSnapshot.editorPage { page = start } }
+        #endif
     }
 
     // MARK: Pages
@@ -83,31 +90,73 @@ struct Editor: View {
             ForEach(fieldsFor(kind: item.kind).filter { $0 == .username || $0 == .domain }, id: \.self) { field in
                 InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field))
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Inherit password", isOn: $inheritsPassword)
-                if inheritsPassword {
-                    Text("\(Field.password.display(inherited(.password).value)), \(source(.password))")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    SecureField("Password", text: $password,
-                                prompt: Text(hasSavedPassword ? "Saved in Keychain, type to replace" : "Leave empty to be asked each time"))
-                    if hasSavedPassword { Button("Remove Saved Password") { removesPassword = true }.controlSize(.small) }
-                }
-            }
+            PasswordRow(field: .password, inherits: $inheritsPassword, text: $password, removes: $removesPassword,
+                        hasSaved: original.own[.password] == PasswordMode.saved, inherited: "\(Field.password.display(inherited(.password).value)), \(source(.password))")
         } header: { Text("Sign-in") } footer: {
             Text("Passwords are kept only in your macOS Keychain, never in the connection file.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder private var session: some View {
-        let fields = fieldsFor(kind: item.kind).filter { $0 == .clipboard || $0 == .resolution }
-        Section {
-            ForEach(fields, id: \.self) { field in
-                InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field))
+    /// Imported commands and SSH options do nothing until the user says so here.
+    @ViewBuilder private var review: some View {
+        let pending = isNew ? [] : model.library.pendingReview(for: original.id)
+        if !pending.isEmpty {
+            Section {
+                ForEach(pending, id: \.field) { setting in
+                    LabeledContent(setting.field.title) {
+                        Text(setting.field.display(setting.value)).monospaced().textSelection(.enabled).multilineTextAlignment(.trailing)
+                    }
+                }
+                Button("I've Checked These, Turn Them On") { model.markReviewed(pending.map(\.sourceId)) }
+            } header: {
+                Label("Imported and still off", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
+            } footer: {
+                Text("These came from an imported file and can run commands or open ports. Turn them on only if you recognise them.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            if fields.isEmpty { Text("SSH has no session settings yet.").foregroundStyle(.secondary) }
-        } header: { if item.isFolder { Text("RDP sessions") } }
+        }
+    }
+
+    private func groups(_ titles: [String]) -> some View {
+        ForEach(settingGroups(kind: item.kind).filter { titles.contains($0.title) }, id: \.title) { group in
+            Section(group.title) {
+                ForEach(group.fields, id: \.self) { field in
+                    switch field {
+                    case .gatewayPassword:
+                        PasswordRow(field: field, inherits: $inheritsGatewayPassword, text: $gatewayPassword, removes: $removesGatewayPassword,
+                                    hasSaved: original.own[field] == PasswordMode.saved, inherited: "\(field.display(inherited(field).value)), \(source(field))")
+                    case .tunnel:
+                        InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field), options: tunnels)
+                    default:
+                        InheritableRow(field: field, value: own(field), inherited: inherited(field), source: source(field))
+                    }
+                }
+            }
+        }
+    }
+
+    private var tunnels: [(value: String, title: String)] {
+        var list = [(value: "", title: "Nothing, connect directly")]
+        if item.own[.tunnel] == Field.missingTunnel { list.append((Field.missingTunnel, "Deleted connection")) }
+        return list + model.library.items.filter { $0.kind == .ssh && $0.id != original.id }.map { ($0.id, $0.name) }
+    }
+
+    private var details: some View {
+        Section("Details") {
+            Picker("Icon", selection: $item.icon) {
+                Text("Standard").tag(Icon?.none)
+                ForEach(Icon.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag(Optional($0)) }
+            }
+            if !item.isFolder {
+                TextField("MAC address, for Wake-on-LAN", text: $item.macAddress, prompt: Text("00:11:22:aa:bb:cc"))
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Notes")
+                TextEditor(text: $item.notes).font(.body).frame(height: 70).scrollContentBackground(.hidden)
+                    .padding(4).background(.primary.opacity(0.05), in: .rect(cornerRadius: 6)).accessibilityLabel("Notes")
+            }
+        }
     }
 
     @ViewBuilder private var security: some View {
@@ -173,15 +222,45 @@ struct Editor: View {
             return
         }
         item.port = number
-        let hadOwn = original.own[.password] != nil
-        let change: PasswordChange = inheritsPassword ? (hadOwn ? .inherit : .unchanged)
-            : !password.isEmpty ? .set(password)
-            : hasSavedPassword ? .unchanged : .ask
         do {
-            model.selection = try model.library.save(item, password: change)
+            model.selection = try model.library.save(
+                item,
+                password: change(.password, inherits: inheritsPassword, text: password, removes: removesPassword),
+                gatewayPassword: change(.gatewayPassword, inherits: inheritsGatewayPassword, text: gatewayPassword, removes: removesGatewayPassword))
             password = ""
+            gatewayPassword = ""
             dismiss()
         } catch { problem = userMessage(error) }
+    }
+}
+
+extension Editor {
+    private func change(_ field: Field, inherits: Bool, text: String, removes: Bool) -> PasswordChange {
+        if inherits { return original.own[field] == nil ? .unchanged : .inherit }
+        if !text.isEmpty { return .set(text) }
+        return original.own[field] == PasswordMode.saved && !removes ? .unchanged : .ask
+    }
+}
+
+/// A password that lives in the Keychain, with an "inherit" switch.
+struct PasswordRow: View {
+    let field: Field
+    @Binding var inherits: Bool
+    @Binding var text: String
+    @Binding var removes: Bool
+    let hasSaved: Bool, inherited: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Inherit \(field.title.lowercased())", isOn: $inherits)
+            if inherits {
+                Text(inherited).font(.callout).foregroundStyle(.secondary)
+            } else {
+                SecureField(field.title, text: $text,
+                            prompt: Text(hasSaved && !removes ? "Saved in Keychain, type to replace" : "Leave empty to be asked each time"))
+                if hasSaved && !removes { Button("Remove Saved Password") { removes = true }.controlSize(.small) }
+            }
+        }
     }
 }
 
@@ -201,24 +280,47 @@ struct InheritableRow: View {
     let field: Field
     @Binding var value: String?
     let inherited: Resolved, source: String
+    /// Choices that the core can't know, such as other connections.
+    var options: [(value: String, title: String)] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Inherit \(field.title.lowercased())", isOn: Binding(
-                get: { value == nil }, set: { value = $0 ? nil : inherited.value }))
+            Toggle(isOn: Binding(get: { value == nil }, set: { value = $0 ? nil : inherited.value })) {
+                Text(field.title)
+                if value == nil { Text("\(inherited.value.isEmpty ? "Not set" : title(inherited.value)), \(source)") }
+            }
+            .toggleStyle(InheritToggle())
             if let current = value {
                 let text = Binding(get: { current }, set: { value = $0 })
-                if let choices = field.choices {
+                if field == .sshOptions {
+                    TextEditor(text: text).font(.body.monospaced()).frame(height: 64).scrollContentBackground(.hidden)
+                        .padding(4).background(.primary.opacity(0.05), in: .rect(cornerRadius: 6)).accessibilityLabel(field.title)
+                    Text("One Name=Value on each line. Options that could run programs or weaken the server check are refused.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if !choices.isEmpty {
                     Picker(field.title, selection: text) {
-                        ForEach(choices.contains(current) ? choices : choices + [current], id: \.self) { Text(field.display($0)) }
+                        ForEach(choices.contains(current) ? choices : choices + [current], id: \.self) { Text(title($0)) }
                     }
+                    .labelsHidden()
                 } else {
-                    TextField(field.title, text: text)
+                    TextField(field.title, text: text).labelsHidden().textFieldStyle(.roundedBorder)
                 }
-            } else {
-                Text("\(inherited.value.isEmpty ? "Not set" : field.display(inherited.value)), \(source)")
-                    .font(.callout).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var choices: [String] { options.isEmpty ? field.choices ?? [] : options.map(\.value) }
+    private func title(_ value: String) -> String { options.first { $0.value == value }?.title ?? field.display(value) }
+}
+
+/// "Inherit" as a small labelled switch at the end of the row.
+private struct InheritToggle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) { configuration.label }
+            Spacer()
+            Text("Inherit").font(.callout).foregroundStyle(.secondary)
+            Toggle("Inherit", isOn: configuration.$isOn).toggleStyle(.switch).labelsHidden().controlSize(.small)
         }
     }
 }

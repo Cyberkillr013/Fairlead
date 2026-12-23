@@ -227,6 +227,7 @@ struct ConnectionTree: NSViewRepresentable {
                 menu.addItem(.separator())
             } else {
                 add("Connect", #selector(connectItem))
+                if !item.macAddress.isEmpty { add("Wake", #selector(wakeItem)) }
                 add(item.favorite ? "Remove from Favorites" : "Add to Favorites", #selector(favoriteItem))
                 menu.addItem(.separator())
             }
@@ -238,6 +239,7 @@ struct ConnectionTree: NSViewRepresentable {
         private func id(_ sender: NSMenuItem) -> String { sender.representedObject as? String ?? "" }
         @objc private func connectItem(_ sender: NSMenuItem) { model.connect(id(sender)) }
         @objc private func favoriteItem(_ sender: NSMenuItem) { model.toggleFavorite(id(sender)) }
+        @objc private func wakeItem(_ sender: NSMenuItem) { byID[id(sender)].map(model.wake) }
         @objc private func editItem(_ sender: NSMenuItem) { model.editing = byID[id(sender)] }
         @objc private func duplicateItem(_ sender: NSMenuItem) { model.duplicate(id(sender)) }
         @objc private func deleteItem(_ sender: NSMenuItem) { model.deleting = byID[id(sender)] }
@@ -282,7 +284,7 @@ struct ConnectionTree: NSViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         func show(_ item: Item, connected: Bool) {
-            let symbol = switch item.kind { case .folder: "folder"; case .rdp: "display"; case .ssh: "terminal" }
+            let symbol = item.icon?.symbol ?? (item.isFolder ? "folder" : item.kind == .rdp ? "display" : "terminal")
             imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.isFolder ? "Folder" : item.kind == .rdp ? "RDP" : "SSH")
             imageView?.contentTintColor = .labelColor
             textField?.stringValue = item.name

@@ -45,8 +45,9 @@ final class TerminalHost {
         process = nil
     }
 
-    #if DEBUG
     func type(_ text: String) { send(Array(text.utf8)[...]) }
+
+    #if DEBUG
     private(set) var text = ""
     /// Draws the terminal's own layer, which the window snapshot can't capture properly.
     func snapshot(to url: URL) {

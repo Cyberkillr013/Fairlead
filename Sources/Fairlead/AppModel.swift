@@ -49,6 +49,11 @@ final class Launch {
     }
 }
 
+struct ConnectionProblem: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 struct Notice: Identifiable {
     let id = UUID()
     var title: String, text: String
@@ -94,8 +99,12 @@ final class AppModel {
     /// A saved connection, or a one-off from Quick connect.
     func sessionItem(_ id: String) -> Item? { library[id] ?? quick[id] }
 
-    func username(for id: String) -> String {
-        quick[id]?.own[.username] ?? library.resolve(.username, for: id).value
+    func markReviewed(_ ids: [String]) {
+        attempt("Couldn't turn these on") { for id in Set(ids) { try library.markReviewed(id) } }
+    }
+
+    func wake(_ item: Item) {
+        attempt("Couldn't wake \(item.name)") { try WakeOnLAN.send(to: item.macAddress) }
     }
 
     /// Runs a change and shows a message if it is refused. Returns whether it worked.
@@ -128,8 +137,17 @@ final class AppModel {
 
     private func makeSession(_ item: Item) throws -> SSHSession {
         let id = item.id, isSaved = library[id] != nil
+        // `effective` leaves out imported settings that nobody has reviewed yet.
+        let settings = isSaved ? try library.effective(for: id) : item.own
+        if let tunnel = settings[.tunnel], !tunnel.isEmpty {
+            // Never connect directly instead: that could be another machine entirely.
+            throw ConnectionProblem(message: tunnel == Field.missingTunnel
+                ? "\(item.name) should connect through another connection, which was deleted. Choose a new one under Edit, Session."
+                : "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
+        }
         return SSHSession(
-            id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: username(for: id)), keys: try hostKeys.get(),
+            id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
+            options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "",
             savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
             savePassword: isSaved ? { [library] password in
                 if let item = library[id] { try library.save(item, password: .set(password)) }

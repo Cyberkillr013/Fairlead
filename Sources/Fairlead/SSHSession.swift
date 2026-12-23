@@ -31,6 +31,7 @@ final class SSHSession: Identifiable {
     private(set) var trustedOnce = false
 
     private let keys: HostKeyStore
+    private let options: [String], openingCommand: String
     private let savedPassword: () throws -> String?
     private let savePassword: ((String) throws -> Void)?
     private var askpass: Askpass?
@@ -41,9 +42,10 @@ final class SSHSession: Identifiable {
     /// Goes up with every start, so late answers from an earlier try are ignored.
     private var attempt = 0
 
-    init(id: String, name: String, target: SSHTarget, keys: HostKeyStore,
+    init(id: String, name: String, target: SSHTarget, keys: HostKeyStore, options: [String] = [], openingCommand: String = "",
          savedPassword: @escaping () throws -> String?, savePassword: ((String) throws -> Void)?) {
         self.id = id; self.name = name; self.target = target; self.keys = keys
+        self.options = options; self.openingCommand = openingCommand
         self.savedPassword = savedPassword; self.savePassword = savePassword
         terminal.onExit = { [weak self] code in self?.processEnded(code) }
     }
@@ -97,7 +99,7 @@ final class SSHSession: Identifiable {
             }
             self.folder = folder
             self.askpass = askpass
-            try terminal.run(SSHCommand.program, SSHCommand.session(target, key: key, knownHosts: knownHosts),
+            try terminal.run(SSHCommand.program, SSHCommand.session(target, key: key, knownHosts: knownHosts, extra: options),
                              environment: SSHCommand.environment(askpass: askpass))
         } catch { fail(error) }
     }
@@ -149,6 +151,13 @@ final class SSHSession: Identifiable {
         if let password = passwordToSave { try? savePassword?(password) }
         passwordToSave = nil
         terminal.focus()
+        guard !openingCommand.isEmpty else { return }
+        let current = attempt
+        Task {
+            // Give the server a moment to start its shell.
+            try? await Task.sleep(for: .milliseconds(600))
+            if current == attempt, phase == .connected { terminal.type(openingCommand + "\r") }
+        }
     }
 
     // MARK: Ending

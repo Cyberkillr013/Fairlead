@@ -16,6 +16,13 @@ struct PropertiesPanel: View {
                 .padding(.leading, 16).padding(.trailing, 8)
                 ScrollView { rows(item).padding(.horizontal, 16).padding(.bottom, 10) }
                     .scrollBounceBehavior(.basedOnSize)
+                if !model.library.pendingReview(for: item.id).isEmpty {
+                    Button { model.editing = item } label: {
+                        Label("Imported settings are off until you check them", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout).foregroundStyle(Color.caution).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 6)
+                }
                 if let key = model.trustedKey(of: item) {
                     Divider()
                     HStack(spacing: 8) {

@@ -59,6 +59,12 @@ extension Color {
         })
     }
 
+    /// "#rrggbb", or `nil` for anything else.
+    init?(hex: String) {
+        guard hex.count == 7, hex.first == "#", let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        self.init(red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
+    }
+
     /// The raised pill behind the active tab.
     static let raised = Color(nsColor: NSColor(name: nil) { appearance in
         NSColor(white: 1, alpha: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.2 : 0.8)

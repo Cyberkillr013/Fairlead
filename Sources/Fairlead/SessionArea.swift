@@ -76,6 +76,10 @@ struct SessionTab: View {
 
     var body: some View {
         HStack(spacing: 4) {
+            if let color = Color(hex: model.library.resolve(.tabColor, for: item.id).value) {
+                Circle().fill(color).frame(width: 9, height: 9).overlay { Circle().stroke(.primary.opacity(0.3)) }
+                    .padding(.leading, 10).padding(.trailing, -8).accessibilityHidden(true)
+            }
             Button { model.layout.open(item.id); model.selection = item.id } label: {
                 Label(item.name, systemImage: item.kind == .rdp ? "display" : "terminal")
                     .fontWeight(active ? .semibold : .regular).lineLimit(1)

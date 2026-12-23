@@ -15,6 +15,7 @@ enum DebugSnapshot {
         func storedIDs() throws -> Set<String> { [] }
     }
 
+    static var editorPage: Editor.Page?
     /// A fake file for the import window to open by itself.
     static var snapshotImport: URL?
     static let file = FileManager.default.temporaryDirectory.appending(path: "fairlead-snapshot-\(UUID())/connections.json").path
@@ -56,6 +57,17 @@ enum DebugSnapshot {
             NSApp.appearance = NSAppearance(named: .aqua)
             await shot("import-light")
             model.showsImport = false
+            if let plan = try? ImportFile.open(path: file).unlock(password: ""), (try? model.finishImport(plan)) != nil,
+               let item = model.library.items.first(where: { !model.library.pendingReview(for: $0.id).isEmpty }) {
+                for page in [Editor.Page.session, .more] {
+                    editorPage = page
+                    model.editing = item
+                    await shot("editor-\(page)")
+                    model.editing = nil
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                editorPage = nil
+            }
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
         model.selection = ids["legacy-hmi"]

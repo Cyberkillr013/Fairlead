@@ -19,15 +19,21 @@ public enum SSHCommand {
     public static let program = "/usr/bin/ssh"
 
     /// Options for the real session.
-    public static func session(_ target: SSHTarget, key: HostKey, knownHosts: String) -> [String] {
-        options(common(knownHosts: knownHosts) + [
+    ///
+    /// - Parameter extra: the user's own options, from `sshOptionArguments`. They come
+    ///   last and ssh keeps the first value it sees, so they can't replace ours.
+    public static func session(_ target: SSHTarget, key: HostKey, knownHosts: String, extra: [String] = []) -> [String] {
+        // Plain timing defaults, which the user may set differently.
+        let timing = ["ServerAliveInterval=30", "ServerAliveCountMax=3", "ConnectTimeout=15"].filter { ours in
+            !extra.contains { $0.prefix { $0 != "=" } == ours.prefix { $0 != "=" } }
+        }
+        return options(common(knownHosts: knownHosts) + [
             "StrictHostKeyChecking=yes",
             "HostKeyAlgorithms=\(hostKeyAlgorithmsFor(key: key))",
             "NumberOfPasswordPrompts=3",
-            "ServerAliveInterval=30", "ServerAliveCountMax=3",
             // Runs our own helper once signed in, so the app knows. See Askpass.
             "PermitLocalCommand=yes", "LocalCommand=exec \"$SSH_ASKPASS\" --connected",
-        ]) + address(target)
+        ] + timing + extra) + address(target)
     }
 
     /// Options for a look at the server's host key. It can't sign in, and what it
@@ -37,7 +43,7 @@ public enum SSHCommand {
             "StrictHostKeyChecking=accept-new", "HashKnownHosts=no",
             "BatchMode=yes", "PreferredAuthentications=none", "PubkeyAuthentication=no",
             "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
-            "PermitLocalCommand=no", "ClearAllForwardings=yes", "SessionType=none", "RequestTTY=no",
+            "PermitLocalCommand=no", "ClearAllForwardings=yes", "SessionType=none", "RequestTTY=no", "ConnectTimeout=15",
         ] + (trusted.map { ["HostKeyAlgorithms=^\(hostKeyAlgorithmsFor(key: $0))"] } ?? []))
         // Not the real username: the server isn't trusted yet.
         + address(SSHTarget(host: target.host, port: target.port, user: "fairlead"))
@@ -49,7 +55,7 @@ public enum SSHCommand {
             "HostKeyAlias=\(hostKeyAlias())", "VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no",
             // A shared connection would skip the host key check.
             "ControlMaster=no", "ControlPath=none",
-            "ForwardAgent=no", "ForwardX11=no", "ConnectTimeout=15",
+            "ForwardAgent=no", "ForwardX11=no",
         ]
     }
 
