@@ -239,7 +239,10 @@ final class AppModel {
     }
 
     var canReconnect: Bool { layout.activeTab != nil }
-    var connectedCount: Int { ssh.values.count { $0.phase == .connected } + rdp.values.count(where: \.isLive) }
+    var connectedIDs: Set<String> {
+        Set(ssh.values.filter { $0.phase == .connected }.map(\.id) + rdp.values.filter { $0.phase == .connected }.map(\.id))
+    }
+    var connectedCount: Int { connectedIDs.count }
     func stopAll() { ssh.values.forEach { $0.stop() }; rdp.values.forEach { $0.stop() } }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
