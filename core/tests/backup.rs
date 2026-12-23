@@ -464,3 +464,79 @@ fn a_restore_can_be_undone_with_its_passwords() {
     assert_eq!(f.value(&a, Field::Password), "saved");
     assert!(!fs::read_to_string(f.path()).unwrap().contains("\"deleted\""), "forgotten once it is back");
 }
+
+fn details(preview: &RestorePreview) -> Vec<(&str, &str, Option<&str>, &str)> {
+    preview.details.iter().map(|d| (d.name.as_str(), d.setting.as_str(), d.old.as_deref(), d.new.as_str())).collect()
+}
+
+#[test]
+fn the_preview_shows_who_would_get_access() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+    let b = f.add(ItemKind::Ssh, "b", None);
+    let jump = f.add(ItemKind::Ssh, "jump", None);
+    let other = f.add(ItemKind::Ssh, "other", None);
+    f.set(&folder, Field::Clipboard, "off").unwrap();
+    f.set(&folder, Field::Printers, "on").unwrap();
+    f.set(&b, Field::Tunnel, &jump).unwrap();
+    f.set(&b, Field::Username, "me").unwrap();
+    let backup = f.tamper(|json| {
+        let own = &mut entry(json, &folder)["own"];
+        own["microphone"] = "on".into();
+        own["clipboard"] = "on".into();
+        own["printers"] = "off".into();
+        own["sound"] = "local".into();
+        entry(json, &a)["own"]["gateway_usage"] = "always".into();
+        entry(json, &b)["own"]["tunnel"] = other.clone().into();
+        entry(json, &b)["own"]["username"] = "me\u{202e}x".into();
+        entry(json, &b)["own"]["domain"] = "ignored for SSH".into();
+    });
+    let preview = f.store.preview_restore(backup).unwrap();
+    assert_eq!(
+        details(&preview),
+        [
+            ("f", "Microphone", Some("Off"), "On"),
+            ("a", "Microphone", Some("Off"), "On"),
+            ("f", "Clipboard", Some("Off"), "On"),
+            ("a", "Clipboard", Some("Off"), "On"),
+            ("a", "Use gateway", Some("Never"), "Always"),
+            ("b", "Connect through", Some("jump (jump.corp.example:22)"), "other (other.corp.example:22)"),
+            ("b", "Username", Some("me"), "me\u{fffd}x"),
+        ]
+    );
+    assert_eq!(preview.details_total, 7);
+}
+
+#[test]
+fn for_returning_items_the_preview_shows_only_unusual_sharing() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    f.set(&a, Field::Username, "me").unwrap();
+    f.set(&a, Field::SmartCards, "on").unwrap();
+    f.store.back_up_now().unwrap();
+    let backup = f.names().into_iter().find(|n| n.contains("manual")).unwrap();
+    assert!(f.store.preview_restore(backup.clone()).unwrap().details.is_empty(), "nothing changes");
+    f.store.delete(a).unwrap();
+    assert_eq!(details(&f.store.preview_restore(backup).unwrap()), [("a", "Smart cards", None, "On")]);
+}
+
+#[test]
+fn many_harmless_changes_cannot_hide_a_serious_one() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    let backup = f.tamper(|json| {
+        entry(json, &a)["own"]["username"] = "x".into();
+        entry(json, &a)["own"]["microphone"] = "on".into();
+        let template = entry(json, &a).clone();
+        for n in 0..600 {
+            let mut new = template.clone();
+            new["id"] = format!("new{n}").into();
+            new["own"] = serde_json::json!({ "printers": "on" });
+            json["items"].as_array_mut().unwrap().push(new);
+        }
+    });
+    let preview = f.store.preview_restore(backup).unwrap();
+    assert_eq!((preview.details.len(), preview.details_total), (500, 602));
+    assert_eq!(details(&preview)[0], ("a", "Microphone", Some("Off"), "On"));
+}
