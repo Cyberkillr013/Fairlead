@@ -2,8 +2,8 @@
 
 A native macOS remote connection manager for RDP and SSH, with an mRemoteNG-style workflow.
 
-**Status: milestone 4 of 9.** Connections and folders can be added, edited, moved, searched and saved,
-with passwords in the Keychain and automatic backups. mRemoteNG files can be imported. Nothing connects to a server yet: sessions are demos.
+**Status: milestone 5 of 9.** Connections and folders can be added, edited, moved, searched and saved,
+with passwords in the Keychain and automatic backups. mRemoteNG files can be imported, and SSH works. Remote desktop is still a demo.
 
 ## Build
 

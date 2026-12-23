@@ -3,6 +3,7 @@ import FairleadKit
 
 @main
 struct FairleadApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @ViewState private var launch = Launch()
     @AppStorage("appearance") private var appearance = Appearance.system
 
@@ -11,6 +12,7 @@ struct FairleadApp: App {
             Group {
                 if let model = launch.model {
                     MainView().environment(model)
+                        .onAppear { delegate.model = model }
                         .task { await model.runBackupSchedule() }
                         #if DEBUG
                         .task { await DebugSnapshot.runIfRequested(model) }
@@ -27,6 +29,23 @@ struct FairleadApp: App {
 
         Settings { SettingsView(model: launch.model).preferredColorScheme(appearance.scheme) }
     }
+}
+
+/// Asks before quitting drops open sessions, and ends every ssh process.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let count = model?.connectedCount, count > 0 else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = count == 1 ? "Quit and disconnect 1 session?" : "Quit and disconnect \(count) sessions?"
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { model?.stopAll() }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
 struct LaunchProblem: View {
@@ -96,6 +115,7 @@ struct FairleadCommands: Commands {
         }
         CommandMenu("Session") {
             Button("Quick Connect") { model.focusRequest = .quickConnect }.keyboardShortcut("k")
+            Button("Reconnect") { model.reconnectActive() }.keyboardShortcut("r").disabled(!model.canReconnect)
             Divider()
             Button(model.layout.isSplit ? "Merge Panes" : "Split Side by Side") { model.toggleSplit() }
                 .keyboardShortcut("\\").disabled(!model.layout.canSplit)

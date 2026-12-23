@@ -27,6 +27,10 @@ struct MainView: View {
         .sheet(item: $model.editing) { Editor($0) }
         .sheet(isPresented: $model.showsBackups) { BackupsView() }
         .sheet(isPresented: $model.showsImport) { ImportView() }
+        .sheet(item: $model.forgetting) { ForgetKeyDialog(item: $0) }
+        .sheet(item: Binding(get: { model.hostKeyRequest }, set: { _ in })) {
+            HostKeyDialog(session: $0)
+        }
         .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(
             get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }), presenting: model.deleting) { _ in
             Button("Delete", role: .destructive) { model.confirmDelete() }
@@ -131,7 +135,8 @@ struct ToolbarRow: View {
             HStack(spacing: 0) {
                 IconButton(model.layout.isSplit ? "Merge Panes" : "Split Side by Side", "rectangle.split.2x1") { model.toggleSplit() }
                     .disabled(!model.layout.canSplit)
-                IconButton("Reconnect (arrives with real sessions)", "arrow.clockwise") {}.disabled(true)
+                IconButton("Reconnect (⌘R)", "arrow.clockwise") { model.reconnectActive() }
+                        .disabled(!model.canReconnect)
                 IconButton("Disconnect", "power") { model.closeActive() }
                     .disabled(model.layout.activeTab == nil)
             }

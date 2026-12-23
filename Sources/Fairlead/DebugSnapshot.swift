@@ -59,9 +59,54 @@ enum DebugSnapshot {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
         model.selection = ids["legacy-hmi"]
+        if let port = ProcessInfo.processInfo.environment["SNAPSHOT_SSH_PORT"].flatMap(UInt16.init) { await walkThroughSSH(model, port, shot) }
         await shot("dark")
         try? FileManager.default.removeItem(at: URL(filePath: file).deletingLastPathComponent())
         exit(0)
+    }
+
+    /// Signs in to a local fake server through the real app code: unknown key, wrong
+    /// password, right password, typing, then a server whose key has changed.
+    private static func walkThroughSSH(_ model: AppModel, _ port: UInt16, _ shot: (String) async -> Void) async {
+        func wait(_ what: String, _ done: () -> Bool) async {
+            for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
+            print(done() ? "ok: \(what)" : "FAILED: \(what)")
+        }
+        var item = Item(new: .ssh, name: "fake", host: "127.0.0.1", own: [.username: "tester"])
+        item.port = port
+        guard let id = try? model.library.save(item) else { return print("FAILED: save") }
+        model.selection = id
+        model.connect(id)
+        guard let session = model.ssh[id] else { return print("FAILED: session") }
+        await wait("unknown key is asked about") { if case .unknownKey = session.phase { true } else { false } }
+        await shot("ssh-unknown")
+        guard case .unknownKey(let key) = session.phase else { return }
+        session.trust(key, remember: true)
+        await wait("asks for the password") { session.question?.question.isAccountPassword == true }
+        await shot("ssh-password")
+        session.reply("wrong", save: false)
+        await wait("asks again after a wrong one") { session.question != nil }
+        session.reply("Fake-Passw0rd", save: false)
+        await wait("connected") { session.phase == .connected }
+        NSPasteboard(name: .init("unused")).clearContents()
+        session.terminal.type("hello\r")
+        await wait("typing reaches the server") { session.terminal.text.contains("you said: hello") }
+        print(NSPasteboard.general.string(forType: .string) == "FAKE-CLIPBOARD" ? "FAILED: clipboard was replaced" : "ok: clipboard untouched")
+        if let folder { session.terminal.snapshot(to: folder.appendingPathComponent("terminal.png")) }
+        await shot("ssh-connected")
+        session.terminal.type("exit\r")
+        await wait("ends") { if case .ended = session.phase { true } else { false } }
+
+        // Same address, another key: pretend the approved one was different.
+        guard let other = ProcessInfo.processInfo.environment["SNAPSHOT_OTHER_KEY"].flatMap(parsePresentedKey) else { return }
+        try? model.forgetKey(of: item)
+        try? model.trustForSnapshot(item, other)
+        session.start()
+        await wait("changed key is blocked") { if case .changedKey = session.phase { true } else { false } }
+        print(session.question == nil ? "ok: no password was asked for" : "FAILED: asked for a password")
+        await shot("ssh-changed")
+        session.dismissBlocked()
+        model.closeSession(id)
     }
 
     private static func capture(to url: URL) {

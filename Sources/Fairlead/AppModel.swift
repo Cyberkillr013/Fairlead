@@ -28,7 +28,8 @@ final class Launch {
         do {
             let library = try Library(path: Self.file, vault: Self.vault)
             try? library.removeUnusedPasswords()
-            model = AppModel(library: library)
+            let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
+            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) })
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -69,10 +70,18 @@ final class AppModel {
     var notice: Notice?
     var showsBackups = false
     var showsImport = false
+    /// The item whose host key the user wants to forget.
+    var forgetting: Item?
+    private(set) var ssh: [String: SSHSession] = [:]
+    /// Goes up when a host key is trusted or forgotten, to refresh the properties panel.
+    private var hostKeyChanges = 0
+    /// If the approved keys can't be read, no SSH connection is made at all.
+    private let hostKeys: Result<HostKeyStore, any Error>
     private var quick: [String: Item] = [:]
 
-    init(library: Library) {
+    init(library: Library, hostKeys: Result<HostKeyStore, any Error>) {
         self.library = library
+        self.hostKeys = hostKeys
         applyBackupSettings()
         selection = library.items.first?.id
     }
@@ -100,8 +109,69 @@ final class AppModel {
 
     func connect(_ id: String) {
         guard let item = library[id], !item.isFolder else { return }
-        layout.open(id)
+        start(item)
     }
+
+    private func start(_ item: Item) {
+        if item.kind == .ssh, ssh[item.id] == nil {
+            do {
+                let session = try makeSession(item)
+                ssh[item.id] = session
+                session.start()
+            } catch {
+                notice = Notice(title: "No SSH connection was made", text: userMessage(error))
+                return
+            }
+        }
+        layout.open(item.id)
+    }
+
+    private func makeSession(_ item: Item) throws -> SSHSession {
+        let id = item.id, isSaved = library[id] != nil
+        return SSHSession(
+            id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: username(for: id)), keys: try hostKeys.get(),
+            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            savePassword: isSaved ? { [library] password in
+                if let item = library[id] { try library.save(item, password: .set(password)) }
+            } : nil)
+    }
+
+    /// The first session that needs a decision about a host key.
+    var hostKeyRequest: SSHSession? {
+        layout.openTabs.compactMap { ssh[$0] }.first {
+            switch $0.phase { case .unknownKey, .changedKey: true; default: false }
+        }
+    }
+
+    func trustedKey(of item: Item) -> HostKey? {
+        _ = (hostKeyChanges, ssh[item.id]?.phase)
+        guard item.kind == .ssh else { return nil }
+        return (try? hostKeys.get())?.lookup(host: item.host, port: item.port)
+    }
+
+    func forgetKey(of item: Item) throws {
+        try hostKeys.get().forget(host: item.host, port: item.port)
+        hostKeyChanges += 1
+    }
+
+    func reveal(_ id: String) { selection = id; sidebarVisible = true }
+
+    func closeSession(_ id: String) {
+        ssh.removeValue(forKey: id)?.stop()
+        quick[id] = nil
+        layout.close(id)
+    }
+
+    /// Starts over: with the item's current settings, and a new look at the host key.
+    func reconnectActive() {
+        guard let id = layout.activeTab, let item = sessionItem(id), item.kind == .ssh else { return }
+        ssh.removeValue(forKey: id)?.stop()
+        start(item)
+    }
+
+    var canReconnect: Bool { layout.activeTab.flatMap { ssh[$0] } != nil }
+    var connectedCount: Int { ssh.values.count { $0.phase == .connected } }
+    func stopAll() { ssh.values.forEach { $0.stop() } }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
         guard let target = parseQuickConnect(text: text) else { return false }
@@ -109,7 +179,7 @@ final class AppModel {
         var item = Item(new: kind, name: target.host, host: target.host, own: target.user.map { [.username: $0] } ?? [:])
         item.id = id
         quick[id] = item
-        layout.open(id)
+        start(item)
         return true
     }
 
@@ -134,11 +204,12 @@ final class AppModel {
     }
 
     #if DEBUG
+    func trustForSnapshot(_ item: Item, _ key: HostKey) throws { try hostKeys.get().trust(host: item.host, port: item.port, key: key) }
     func confirmDeleteForSnapshot(_ id: String) { deleting = library[id]; confirmDelete() }
     #endif
 
     private func treeChanged(fallback: String? = nil) {
-        for id in layout.openTabs where sessionItem(id) == nil { layout.close(id) }
+        for id in layout.openTabs where sessionItem(id) == nil { closeSession(id) }
         if selectedItem == nil { selection = fallback.flatMap { library[$0]?.id } ?? library.items.first?.id }
         reportBackupProblem()
     }
@@ -190,7 +261,7 @@ final class AppModel {
 
     func count(inside item: Item) -> Int { library.items.count { $0.id != item.id && library.isInside($0.id, item.id) } }
 
-    func closeActive() { if let id = layout.activeTab { layout.close(id) } }
+    func closeActive() { if let id = layout.activeTab { closeSession(id) } }
     func toggleSplit() { withAnimation(.snappy) { layout.toggleSplit() } }
     func toggleSidebar() { withAnimation(.snappy) { sidebarVisible.toggle() } }
 

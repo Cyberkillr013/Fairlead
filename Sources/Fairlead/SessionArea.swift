@@ -32,7 +32,11 @@ struct SessionPane: View {
                 if !pane.tabs.isEmpty { tabStrip(pane) }
                 Group {
                     if let id = pane.active, let item = model.sessionItem(id) {
-                        DemoSession(item: item, user: model.username(for: id))
+                        if let session = model.ssh[id] {
+                            SSHSessionView(session: session)
+                        } else {
+                            DemoSession(item: item)
+                        }
                     } else {
                         ContentUnavailableView("No Open Sessions", systemImage: "display",
                                                description: Text("Double-click a connection, or type a host in Quick connect."))
@@ -78,7 +82,7 @@ struct SessionTab: View {
                     .padding(.leading, 12).frame(height: 30).contentShape(.rect)
             }
             .accessibilityAddTraits(active ? .isSelected : [])
-            Button("Close \(item.name)", systemImage: "xmark") { model.layout.close(item.id) }
+            Button("Close \(item.name)", systemImage: "xmark") { model.closeSession(item.id) }
                 .labelStyle(.iconOnly).font(.system(size: 9, weight: .bold))
                 .frame(width: 24, height: 24).contentShape(.rect)
         }
@@ -89,52 +93,32 @@ struct SessionTab: View {
         .contextMenu {
             Button("Move to Other Side") { withAnimation(.snappy) { model.layout.moveToOtherPane(item.id) } }
                 .disabled(!model.layout.canSplit)
-            Button("Disconnect") { model.layout.close(item.id) }
+            Button("Disconnect") { model.closeSession(item.id) }
         }
     }
 }
 
-/// Stand-in for a real session. SSH arrives in milestone 5, RDP in milestone 6.
+/// Stand-in for a remote desktop, which arrives in milestone 6.
 struct DemoSession: View {
-    let item: Item, user: String
+    let item: Item
 
     var body: some View {
         VStack(spacing: 0) {
-            Group {
-                if item.kind == .ssh {
-                    Text(terminal).font(.system(size: 12.5, design: .monospaced)).lineSpacing(4)
-                        .foregroundStyle(Color(red: 0.87, green: 0.92, blue: 0.94)).padding(16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "display").font(.system(size: 44, weight: .light))
-                        Text(item.host).font(.title3.weight(.medium))
-                        Text("Demo desktop").opacity(0.75)
-                    }
-                    .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(red: 0.17, green: 0.29, blue: 0.39))
-                }
+            VStack(spacing: 10) {
+                Image(systemName: "display").font(.system(size: 44, weight: .light))
+                Text(item.host).font(.title3.weight(.medium))
+                Text("Remote desktop isn't built yet").opacity(0.75)
             }
+            .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.17, green: 0.29, blue: 0.39))
             HStack(spacing: 6) {
                 Image(systemName: item.hasSecurityException ? "exclamationmark.triangle.fill" : "play.rectangle")
-                Text(item.hasSecurityException ? "Demo, NLA exception" : "Demo, not connected")
+                Text(item.hasSecurityException ? "Demo, security exception" : "Demo, not connected")
                 Spacer()
             }
             .font(.caption).foregroundStyle(item.hasSecurityException ? Color.orange : Color(white: 0.75))
             .padding(.horizontal, 16).frame(height: 30)
         }
         .background(Color(red: 0.05, green: 0.08, blue: 0.10))
-    }
-
-    private var terminal: String {
-        let prompt = "\(user.isEmpty ? "user" : user)@\(item.name):~$"
-        return """
-        \(prompt) uptime
-         10:42:07 up 61 days,  2 users,  load 0.18
-        \(prompt) df -h /
-        Filesystem   Size  Used Avail Use% Mounted on
-        /dev/vda1     79G   31G   45G  41% /
-        \(prompt) ▊
-        """
     }
 }

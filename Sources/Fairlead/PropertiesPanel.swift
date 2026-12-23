@@ -16,6 +16,18 @@ struct PropertiesPanel: View {
                 .padding(.leading, 16).padding(.trailing, 8)
                 ScrollView { rows(item).padding(.horizontal, 16).padding(.bottom, 10) }
                     .scrollBounceBehavior(.basedOnSize)
+                if let key = model.trustedKey(of: item) {
+                    Divider()
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Trusted host key").foregroundStyle(.secondary)
+                            Text(key.fingerprint).monospaced().lineLimit(1).truncationMode(.middle).help(key.fingerprint)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Forget…") { model.forgetting = item }.controlSize(.small)
+                    }
+                    .font(.callout).padding(.horizontal, 16).padding(.vertical, 8)
+                }
             }
             .id(item.id) // a half-typed value must not carry over to the next item
         } else {

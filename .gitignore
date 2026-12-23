@@ -33,3 +33,6 @@ known_hosts*
 .env.*
 
 .DS_Store
+
+# Working copies of parallel helpers
+.claude/
