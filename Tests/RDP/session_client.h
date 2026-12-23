@@ -41,6 +41,7 @@ typedef struct {
 	uint16_t port;
 	uint32_t flags;
 	fairlead_rdp_frame last;
+	atomic_int pictures; // how often the picture became complete
 	atomic_int complete_frames, wrong_size_frames, black_when_complete, same_size_resizes;
 	atomic_int resizable, resizable_calls;
 	atomic_bool is_complete; // the last frame's
@@ -92,6 +93,7 @@ static void frame(void *ctx, const fairlead_rdp_frame *frame)
 	if ((int)frame->width != c->width || (int)frame->height != c->height)
 		c->wrong_size_frames++;
 	if (frame->complete && !c->is_complete) {
+		c->pictures++;
 		// No pixel of the fake desktop is black, so black means "not painted yet".
 		for (uint32_t y = 0; y < frame->height; y++) {
 			const uint8_t *row = frame->pixels + y * frame->stride;

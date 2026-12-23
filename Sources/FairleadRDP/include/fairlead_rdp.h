@@ -210,8 +210,9 @@ void fairlead_rdp_focus(fairlead_rdp *rdp, bool caps_lock, bool num_lock);
 uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code);
 
 // Asks the server for a new desktop size. Call it as often as you like, at any time: at most
-// one request goes out every FAIRLEAD_RDP_RESIZE_INTERVAL_MS, normally only after the one
-// before was answered, and the newest size always wins in the end. resize() reports what the
+// one request goes out every FAIRLEAD_RDP_RESIZE_INTERVAL_MS, and the newest size always
+// wins in the end. While the size keeps changing, the next request also waits for the last
+// one's answer and complete picture, but not for long. resize() reports what the
 // server really did; a size the desktop already has gets no answer. The width is rounded
 // down to an even number, and sizes are kept within 200 and the limits above. Remembered
 // until the server can resize; without effect on servers that cannot.
