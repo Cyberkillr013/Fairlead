@@ -18,9 +18,9 @@ struct SSHSessionView: View {
 
     @ViewBuilder private var overlay: some View {
         if let question = session.question {
-            PasswordPrompt(session: session, question: question).id(question.question.text)
+            PasswordPrompt(session: session, question: question).id(question.id)
         } else if session.phase == .connecting {
-            ProgressView("Connecting to \(session.target.host)…").controlSize(.large).tint(.white).foregroundStyle(.white)
+            ProgressView("Connecting to \(session.server.target.host)…").controlSize(.large).tint(.white).foregroundStyle(.white)
         }
     }
 
@@ -30,7 +30,7 @@ struct SSHSessionView: View {
             Text(status.text).lineLimit(1).truncationMode(.tail)
             Spacer()
             if case .ended = session.phase {
-                Button("Reconnect") { session.start() }
+                Button("Reconnect") { model.reconnect(session.id) }
                 Button("Close") { model.closeSession(session.id) }
             } else if let key = session.key, session.phase == .connected {
                 Text(key.algorithm.replacing("ssh-", with: "").uppercased()).foregroundStyle(Color(white: 0.7)).help(key.fingerprint)
@@ -62,12 +62,15 @@ struct PasswordPrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(question.question.isAccountPassword ? "Password for \(session.target.display)" : "\(session.target.host) asks")
+            Text(question.question.isAccountPassword ? "Password for \(session.server.target.display)" : "\(session.server.target.host) asks")
                 .font(.headline)
+            if let end = session.server.onTheWayTo {
+                Text("\(session.server.name) is on the way to \(end).").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !question.question.isAccountPassword {
                 // The server or ssh wrote this, so it is shown as a quote.
                 // ssh knows the server by our own fixed name; show the real one.
-                Text(question.question.text.replacing(hostKeyAlias(), with: session.target.host)).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(question.question.text.replacing(hostKeyAlias(), with: session.server.target.host)).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Group {
                 if question.question.isSecret {
@@ -116,10 +119,15 @@ struct HostKeyDialog: View {
         .interactiveDismissDisabled().onExitCommand { session.dismissBlocked() }
     }
 
+    /// Says so if this isn't the server the user asked for, but one on the way to it.
+    private var route: String {
+        session.server.onTheWayTo.map { "You connect to \($0) through this server. " } ?? ""
+    }
+
     private func unknown(_ key: HostKey) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             TrustHeading(symbol: "questionmark", color: .caution, title: "Fairlead doesn't know this server's host key",
-                         text: "\(session.target.host), port \(String(session.target.port)). This is the first time you connect to it.")
+                         text: "\(session.server.name): \(session.server.target.host), port \(String(session.server.target.port)). \(route)This is the first time you connect to it.")
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("\(key.algorithm) fingerprint").fontWeight(.semibold)
@@ -149,8 +157,8 @@ struct HostKeyDialog: View {
 
     private func changed(_ trusted: HostKey, _ presented: HostKey) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            TrustHeading(symbol: "xmark", color: .red, title: "Blocked: the host key of \(session.name) has changed",
-                         text: "\(session.target.host) shows a different host key from the one you trusted. Someone may be intercepting the connection. Fairlead did not connect and did not send your password.")
+            TrustHeading(symbol: "xmark", color: .red, title: "Blocked: the host key of \(session.server.name) has changed",
+                         text: "\(route)\(session.server.target.host) shows a different host key from the one you trusted. Someone may be intercepting the connection. Fairlead did not connect and did not send your password.")
             // Above each other, so the fingerprints line up for comparing.
             VStack(spacing: 8) {
                 box(trusted.sinceMs.map { "Trusted since \(Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .long, time: .omitted))" } ?? "Trusted for this session", trusted)
@@ -160,7 +168,7 @@ struct HostKeyDialog: View {
             Text("If you rebuilt this server or replaced its key, check the new fingerprint on the server first. Then use Forget in the properties panel, and Fairlead will ask you again the next time you connect. You can't continue from here.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Show in Properties") { model.reveal(session.id); session.dismissBlocked() }.disabled(model.library[session.id] == nil)
+                Button("Show in Properties") { model.reveal(session.server.id); session.dismissBlocked() }.disabled(model.library[session.server.id] == nil)
                 Spacer()
                 Button("Close") { session.dismissBlocked() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }

@@ -30,7 +30,7 @@ struct RDPSessionView: View {
             dimmed {
                 Text(title).font(.title3.bold())
                 if !detail.isEmpty { Text(detail).multilineTextAlignment(.center).frame(maxWidth: 420) }
-                Button("Reconnect") { session.start() }.controlSize(.large)
+                Button("Reconnect") { model.reconnect(session.id) }.controlSize(.large)
             }
         case .connected, .changedCertificate: EmptyView()
         }

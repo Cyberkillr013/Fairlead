@@ -284,12 +284,17 @@ private let terminal = ["-tt", "-F", "/dev/null"]
         }
         // ...and must not with this one, even when the user's settings ask for less.
         let server = try await pin == .changedAlgorithm ? lab.systemServer([shown]) : lab.server(shown)
-        let lax = try lab.folder.write("Host *\n  StrictHostKeyChecking no\n  NoHostAuthenticationForLocalhost yes\n  UserKnownHostsFile /dev/null\n", to: "lax")
-        let bad = try Session(server.target(), pinned: pin == .empty ? "" : knownHostsFor(key: key), key: key, lab: lab, extra: ["-tt", "-F", lax]) { _ in secret }
-        #expect(try await bad.ssh.finish() == 255)
-        let reason = pin == .changedAlgorithm ? "no matching host key type found. Their offer: ecdsa" : "Host key verification failed"
-        #expect(bad.ssh.output.contains(reason), "\(bad.ssh.output)")
-        #expect(bad.seen.questions.isEmpty && bad.seen.connected == 0 && bad.seen.strangers == 0)
+        let weak = "Host *\n  StrictHostKeyChecking no\n  NoHostAuthenticationForLocalhost yes\n  UserKnownHostsFile /dev/null\n"
+        // Behind a proxy, newer versions of ssh can be told to skip the check altogether.
+        let proxied = weak + "  NoHostAuthenticationForProxyCommand yes\n  ProxyCommand /usr/bin/nc %h %p\n"
+        for (name, text) in [("lax", weak), ("proxied", proxied)] {
+            let lax = try lab.folder.write(text, to: name)
+            let bad = try Session(server.target(), pinned: pin == .empty ? "" : knownHostsFor(key: key), key: key, lab: lab, extra: ["-tt", "-F", lax]) { _ in secret }
+            #expect(try await bad.ssh.finish() == 255)
+            let reason = pin == .changedAlgorithm ? "no matching host key type found. Their offer: ecdsa" : "Host key verification failed"
+            #expect(bad.ssh.output.contains(reason), "\(bad.ssh.output)")
+            #expect(bad.seen.questions.isEmpty && bad.seen.connected == 0 && bad.seen.strangers == 0)
+        }
         #expect(!server.running.output.contains("alice"), "the server never even learns the username")
     }
 
@@ -308,6 +313,8 @@ private let terminal = ["-tt", "-F", "/dev/null"]
           ControlPath /x/evil-%C
           ForwardAgent yes
           ForwardX11 yes
+          GatewayPorts yes
+          NoHostAuthenticationForLocalhost yes
           PermitLocalCommand yes
           LocalCommand /x/evil
           KnownHostsCommand /x/evil
@@ -332,7 +339,7 @@ private let terminal = ["-tt", "-F", "/dev/null"]
         let expected = [
             "stricthostkeychecking": "true", "userknownhostsfile": "/x/pinned", "globalknownhostsfile": "/dev/null",
             "hostkeyalias": "fairlead-host", "hostkeyalgorithms": "ssh-ed25519", "verifyhostkeydns": "false", "updatehostkeys": "false",
-            "controlmaster": "false", "forwardagent": "no", "forwardx11": "no", "permitlocalcommand": "yes",
+            "controlmaster": "false", "forwardagent": "no", "forwardx11": "no", "gatewayports": "no", "permitlocalcommand": "yes",
             "localcommand": "exec \"$SSH_ASKPASS\" --connected", "user": "alice", "port": "2222", "hostname": "a.example",
         ]
         for (name, value) in expected { #expect(settings[name] == value, "\(name)") }
