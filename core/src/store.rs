@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::backup::{self, BackupPolicy};
-use crate::model::{self, Field, Item, ItemKind, PASSWORD_ASK, PASSWORD_SAVED, PendingSetting, Resolved, TUNNEL_MISSING, password_key};
+use crate::model::{
+    self, Field, Item, ItemKind, PASSWORD_ASK, PASSWORD_SAVED, PendingSetting, Resolved, TUNNEL_MISSING, Tree, own_commands, password_key,
+};
 use crate::sshopts::{format_ssh_options, parse_ssh_options};
 use crate::validate;
 
 /// 1: the first five settings. 2: all the others, notes, icons and Wake-on-LAN.
-/// Files of format 1 are read as they are and written as 2 at the next change.
-const FORMAT: u32 = 2;
+/// 3: `deleted`. Older files are read as they are and written as 3 at the next change.
+const FORMAT: u32 = 3;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -54,6 +56,11 @@ pub(crate) struct State {
     /// removed once no backup needs them either.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired: BTreeSet<String>,
+    /// Where the saved passwords of deleted connections went: connection id to
+    /// Keychain entry to a hash from [`backup::password_uses`]. A backup can be
+    /// changed by others, so this decides whether a restored one may use them again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl State {
@@ -78,6 +85,8 @@ struct FileIn {
     items: Vec<Item>,
     #[serde(default)]
     retired: BTreeSet<String>,
+    #[serde(default)]
+    deleted: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub(crate) struct Inner {
@@ -119,24 +128,34 @@ impl Store {
     /// [`Store::resolve`] for anything that acts on a setting.
     pub fn effective(&self, id: String) -> Result<HashMap<Field, String>, CoreError> {
         self.read(|items| {
-            let kind = model::find(items, &id).ok_or(CoreError::NotFound)?.kind;
-            let mut values: HashMap<_, _> = model::all_fields(kind).into_iter().map(|f| (f, model::resolve(items, &id, f).value)).collect();
-            for off in model::pending(items, &id) {
-                values.insert(off.field, off.field.app_default().into());
+            let tree = Tree::new(items);
+            let item = tree.get(&id).ok_or(CoreError::NotFound)?;
+            let mut values: HashMap<_, _> = model::all_fields(item.kind).into_iter().map(|f| (f, tree.value(item, f).to_owned())).collect();
+            for off in tree.blocked(item).into_keys() {
+                values.insert(off, off.app_default().into());
             }
             Ok(values)
         })
     }
 
-    /// The settings that are off for this item until the user has reviewed them.
+    /// What the user has to look at before this item's blocked settings are on.
     pub fn pending_review(&self, id: String) -> Vec<PendingSetting> {
         self.read(|items| model::pending(items, &id))
     }
 
-    /// The user has seen this item's imported settings and wants them on.
-    pub fn mark_reviewed(&self, id: String) -> Result<(), CoreError> {
+    /// The user has seen exactly this list from [`Store::pending_review`] and wants
+    /// it on. Refused if anything in it has changed since.
+    pub fn mark_reviewed(&self, id: String, shown: Vec<PendingSetting>) -> Result<(), CoreError> {
         self.edit(|items| {
-            items.iter_mut().find(|i| i.id == id).ok_or(CoreError::NotFound)?.needs_review = false;
+            if model::find(items, &id).is_none() {
+                return Err(CoreError::NotFound);
+            }
+            if shown != model::pending(items, &id) {
+                return Err(CoreError::invalid("These settings have changed since they were shown. Check them again."));
+            }
+            for item in items.iter_mut().filter(|i| !shown.is_empty() && (i.id == id || shown.iter().any(|s| s.source_id == i.id))) {
+                item.needs_review = false;
+            }
             Ok(())
         })
     }
@@ -245,16 +264,30 @@ impl Store {
         let mut inner = self.lock();
         let mut next = inner.state.clone();
         let out = f(&mut next)?;
+        drop_idle_reviews(&mut next.items);
         if next != inner.state {
             validate::tree(&next.items)?;
             let in_use = next.saved_passwords();
             next.retired.extend(inner.state.saved_passwords());
             next.retired.retain(|id| !in_use.contains(id));
+            backup::remember_deleted(&inner.state.items, &mut next);
             backup::before_change(&self.path, &mut inner, always_back_up);
             save(&self.path, &next)?;
             inner.state = next;
         }
         Ok(out)
+    }
+}
+
+/// Without any command there is nothing to review.
+pub(crate) fn drop_idle_reviews(items: &mut [Item]) {
+    if !items.iter().any(|i| i.needs_review) {
+        return;
+    }
+    let tree = Tree::new(items);
+    let idle: Vec<bool> = items.iter().map(|i| i.needs_review && own_commands(i).is_empty() && tree.commands(i).is_empty()).collect();
+    for (item, idle) in items.iter_mut().zip(idle) {
+        item.needs_review &= !idle;
     }
 }
 
@@ -275,7 +308,6 @@ fn clean(mut item: Item) -> Item {
     {
         *options = tidy;
     }
-    item.needs_review &= item.own.iter().any(|(f, v)| f.can_run_code() && !v.is_empty());
     item
 }
 
@@ -317,10 +349,10 @@ pub(crate) fn load(path: &Path) -> Result<Option<State>, CoreError> {
     }
     let file: FileIn = serde_json::from_str(&text).map_err(place)?;
     validate::tree(&file.items).map_err(|e| damaged(e.to_string()))?;
-    if !file.retired.iter().all(|k| validate::password_key_ok(k)) {
+    if !file.retired.iter().chain(file.deleted.values().flat_map(|uses| uses.keys())).all(|k| validate::password_key_ok(k)) {
         return Err(damaged("it lists an invalid password entry".into()));
     }
-    Ok(Some(State { items: file.items, retired: file.retired }))
+    Ok(Some(State { items: file.items, retired: file.retired, deleted: file.deleted }))
 }
 
 pub(crate) fn encode(state: &State) -> Result<Vec<u8>, CoreError> {

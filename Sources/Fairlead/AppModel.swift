@@ -104,8 +104,8 @@ final class AppModel {
     /// A saved connection, or a one-off from Quick connect.
     func sessionItem(_ id: String) -> Item? { library[id] ?? quick[id] }
 
-    func markReviewed(_ ids: [String]) {
-        attempt("Couldn't turn these on") { for id in Set(ids) { try library.markReviewed(id) } }
+    func markReviewed(_ id: String, shown: [PendingSetting]) {
+        attempt("Couldn't turn these on") { try library.markReviewed(id, shown: shown) }
     }
 
     func wake(_ item: Item) {

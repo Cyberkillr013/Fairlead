@@ -46,14 +46,17 @@ public final class Library {
     /// review are off here, so use this and not `resolve` to act on a setting.
     public func effective(for id: String) throws -> [Field: String] { try store.effective(id: id) }
 
-    /// Imported settings that stay off until the user has seen them.
+    /// Settings from an import or a backup that stay off until the user has seen them,
+    /// with everything else a review of them would turn on. Show the whole list.
     public func pendingReview(for id: String) -> [PendingSetting] {
         _ = items // so views refresh when the tree changes
         return store.pendingReview(id: id)
     }
 
-    public func markReviewed(_ id: String) throws {
-        try store.markReviewed(id: id)
+    /// Turns on exactly the list that `pendingReview(for:)` gave and the user has
+    /// seen. Throws if anything in it has changed since.
+    public func markReviewed(_ id: String, shown: [PendingSetting]) throws {
+        try store.markReviewed(id: id, shown: shown)
         items = store.items()
     }
 

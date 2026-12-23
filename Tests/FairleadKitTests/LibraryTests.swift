@@ -110,6 +110,31 @@ private let fakePassword = "Fake-Passw0rd-42"
         #expect(f.mode(a) == PasswordMode.ask, "never claims a password that isn't there")
     }
 
+    @Test func aTamperedBackupGetsNoPassword() throws {
+        let f = try Fixture()
+        let a = try f.library.save(Item(new: .rdp, name: "a", host: "a.example"), password: .set(fakePassword))
+        try f.library.backUpNow()
+        let name = try #require(f.library.backups().first { $0.manual }?.name)
+        let file = URL(filePath: f.library.backupFolder).appending(path: name)
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try Data(text.replacing("a.example", with: "evil.example").utf8).write(to: file)
+        #expect(try f.library.previewRestore(name).newTargets == [
+            RestoredTarget(name: "a", isGateway: false, old: "a.example:3389", new: "evil.example:3389")])
+        try f.library.restore(name)
+        #expect(f.library[a]?.host == "evil.example")
+        #expect(f.mode(a) == PasswordMode.ask)
+        #expect(try f.library.savedPassword(for: a) == nil)
+    }
+
+    @Test func aPasswordStaysWhileTheBackupDiskIsUnplugged() throws {
+        let f = try Fixture()
+        let a = try f.library.save(Item(new: .rdp, name: "a", host: "a.example"), password: .set(fakePassword))
+        let disk = f.file.deletingLastPathComponent().appending(path: "disk").path
+        try f.library.setBackupPolicy(BackupPolicy(automatic: false, keep: 5, folder: disk))
+        try f.library.delete(a)
+        #expect(f.vault.secrets[a] == fakePassword)
+    }
+
     @Test func importPutsPasswordsInTheVaultOnly() throws {
         let f = try Fixture()
         let plan = try ImportFile.open(path: importFixture()).unlock(password: "")
@@ -225,8 +250,13 @@ private let fakePassword = "Fake-Passw0rd-42"
         item.needsReview = true
         let id = try f.library.save(item)
         #expect(try f.library.effective(for: id)[.openingCommand] == "")
-        #expect(f.library.pendingReview(for: id) == [PendingSetting(field: .openingCommand, value: "uptime", sourceId: id)])
-        try f.library.markReviewed(id)
+        #expect(f.library.pendingReview(for: id) == [PendingSetting(
+            field: .openingCommand, value: "uptime", sourceId: id, sourceName: "a", sourceIsFolder: false)])
+        let shown = f.library.pendingReview(for: id)
+        try f.library.set(.openingCommand, to: "evil", for: id)
+        #expect(throws: CoreError.self) { try f.library.markReviewed(id, shown: shown) }
+        try f.library.set(.openingCommand, to: "uptime", for: id)
+        try f.library.markReviewed(id, shown: shown)
         #expect(try f.library.effective(for: id)[.openingCommand] == "uptime")
         #expect(f.library[id]?.needsReview == false)
     }

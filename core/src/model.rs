@@ -356,8 +356,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[uniffi(default = "")]
     pub mac_address: String,
-    /// This item was imported with settings that can run something. They stay off,
-    /// also for everything that inherits them, until `Store::mark_reviewed`.
+    /// This item came from an import or a backup with settings that can run something.
+    /// What is set on it stays off, also for everything that inherits it, and so does
+    /// what it inherits itself, until `Store::mark_reviewed`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[uniffi(default = false)]
     pub needs_review: bool,
@@ -402,23 +403,84 @@ pub(crate) fn resolve(items: &[Item], id: &str, field: Field) -> Resolved {
     Resolved { value: field.app_default().into(), source_id: None }
 }
 
-/// A setting from an import that stays off until the user has reviewed it.
+/// Items by id, for looking up many values at once.
+pub(crate) struct Tree<'a>(HashMap<&'a str, &'a Item>);
+
+impl<'a> Tree<'a> {
+    pub fn new(items: &'a [Item]) -> Self {
+        Self(items.iter().map(|i| (i.id.as_str(), i)).collect())
+    }
+
+    pub fn get(&self, id: &str) -> Option<&'a Item> {
+        self.0.get(id).copied()
+    }
+
+    /// The value that counts for an item, and the item it is set on. `None` is the app default.
+    pub fn resolve(&self, item: &'a Item, field: Field) -> Option<(&'a str, &'a Item)> {
+        let (mut at, mut left) = (item, self.0.len());
+        loop {
+            if let Some(value) = at.own.get(&field) {
+                return Some((value, at));
+            }
+            left = left.checked_sub(1)?;
+            at = self.get(at.parent.as_deref()?)?;
+        }
+    }
+
+    pub fn value(&self, item: &'a Item, field: Field) -> &'a str {
+        self.resolve(item, field).map_or(field.app_default(), |(value, _)| value)
+    }
+
+    /// Settings in effect for an item that can run something, and where they are set.
+    pub fn commands(&self, item: &'a Item) -> BTreeMap<Field, (&'a str, &'a Item)> {
+        let fields = all_fields(item.kind).into_iter().filter(|f| f.can_run_code());
+        fields.filter_map(|f| Some((f, self.resolve(item, f).filter(|(value, _)| !value.is_empty())?))).collect()
+    }
+
+    /// Those that are off, because this item or the one they come from needs a review.
+    pub fn blocked(&self, item: &'a Item) -> BTreeMap<Field, (&'a str, &'a Item)> {
+        let mut commands = self.commands(item);
+        commands.retain(|_, (_, source)| item.needs_review || source.needs_review);
+        commands
+    }
+}
+
+/// Everything set on this item itself that can run something, whatever its kind.
+pub(crate) fn own_commands(item: &Item) -> BTreeMap<Field, &str> {
+    item.own.iter().filter(|(f, v)| f.can_run_code() && !v.is_empty()).map(|(f, v)| (*f, v.as_str())).collect()
+}
+
+/// A setting that stays off until the user has reviewed it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PendingSetting {
     pub field: Field,
     pub value: String,
-    /// The item to review: this one or a folder it inherits from.
+    /// The item it is set on: the one asked about or a folder it inherits from.
     pub source_id: String,
+    pub source_name: String,
+    /// Turning it on also turns it on for everything else in that folder.
+    pub source_is_folder: bool,
 }
 
+/// All commands of every item that a blocked setting comes from, also those that
+/// don't apply to the item asked about, because a review covers them all.
 pub(crate) fn pending(items: &[Item], id: &str) -> Vec<PendingSetting> {
-    let Some(kind) = find(items, id).map(|i| i.kind) else { return Vec::new() };
-    let risky = all_fields(kind).into_iter().filter(|f| f.can_run_code());
-    risky
-        .filter_map(|field| {
-            let Resolved { value, source_id } = resolve(items, id, field);
-            let source_id = source_id.filter(|s| !value.is_empty() && find(items, s).is_some_and(|i| i.needs_review))?;
-            Some(PendingSetting { field, value, source_id })
+    let tree = Tree::new(items);
+    let Some(item) = tree.get(id) else { return Vec::new() };
+    let mut sources: Vec<&Item> = Vec::new();
+    for (_, source) in tree.blocked(item).into_values() {
+        if !sources.iter().any(|s| s.id == source.id) {
+            sources.push(source);
+        }
+    }
+    let settings = sources.into_iter().flat_map(|s| own_commands(s).into_iter().map(move |(field, value)| (s, field, value)));
+    settings
+        .map(|(source, field, value)| PendingSetting {
+            field,
+            value: value.into(),
+            source_id: source.id.clone(),
+            source_name: source.name.clone(),
+            source_is_folder: source.kind == ItemKind::Folder,
         })
         .collect()
 }

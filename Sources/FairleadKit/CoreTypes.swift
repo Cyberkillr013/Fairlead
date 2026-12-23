@@ -128,6 +128,7 @@ public func userMessage(_ error: any Error) -> String {
     case ImportError.Unsupported(let message): message
     case ImportError.Damaged(let message): "The file is damaged: \(message)."
     case ImportError.Io(let message): "The file couldn't be opened: \(message)."
+    case ImportError.Cancelled: "The import was cancelled."
     case let error as KeychainError: error.message
     default: error.localizedDescription
     }
