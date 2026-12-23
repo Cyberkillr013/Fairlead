@@ -18,7 +18,7 @@ struct PropertiesPanel: View {
                     .scrollBounceBehavior(.basedOnSize)
                 if !model.library.pendingReview(for: item.id).isEmpty {
                     Button { model.editing = item } label: {
-                        Label("Imported settings are off until you check them", systemImage: "exclamationmark.triangle.fill")
+                        Label("Some settings are off until you check them", systemImage: "exclamationmark.triangle.fill")
                             .font(.callout).foregroundStyle(Color.caution).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 6)

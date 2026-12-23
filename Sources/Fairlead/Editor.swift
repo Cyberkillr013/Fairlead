@@ -98,21 +98,31 @@ struct Editor: View {
         }
     }
 
-    /// Imported commands and SSH options do nothing until the user says so here.
+    /// Commands and SSH options from an import or a backup do nothing until the user
+    /// says so here. Shows everything that the button turns on, also what it would
+    /// turn on for other connections in the same folder.
     @ViewBuilder private var review: some View {
         let pending = isNew ? [] : model.library.pendingReview(for: original.id)
         if !pending.isEmpty {
             Section {
                 ForEach(pending, id: \.self) { setting in
-                    LabeledContent(setting.field.title) {
-                        Text(setting.field.display(setting.value)).monospaced().textSelection(.enabled).multilineTextAlignment(.trailing)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(setting.field.title)
+                            if setting.sourceId != original.id { Text(verbatim: "from \(setting.sourceName)").foregroundStyle(.secondary) }
+                        }
+                        Text(verbatim: setting.value).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if pending.contains(where: \.sourceIsFolder) {
+                    Label("Some of these belong to a folder. Turning them on affects every connection in it.", systemImage: "folder")
+                        .foregroundStyle(Color.caution)
                 }
                 Button("I've Checked These, Turn Them On") { model.markReviewed(original.id, shown: pending) }
             } header: {
-                Label("Imported and still off", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
+                Label("Off until you check them", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
             } footer: {
-                Text("These came from an imported file and can run commands or open ports. Turn them on only if you recognise them.")
+                Text("These came from an imported file or a backup and can run commands or open ports. Turn them on only if you recognise them.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

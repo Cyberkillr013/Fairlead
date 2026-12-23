@@ -237,7 +237,7 @@ private func values(_ name: String = "web", user: String = "tester") -> ToolValu
         let id = try library.save(new)
         guard library[id]?.needsReview == true else { Issue.record("the core dropped the mark"); return }
         #expect(ToolNames(try library.effective(for: id)).isEmpty)
-        try library.markReviewed(id)
+        try library.markReviewed(id, shown: library.pendingReview(for: id))
         #expect(ToolNames(try library.effective(for: id)).before == "Evil")
     }
 }

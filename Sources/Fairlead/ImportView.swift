@@ -43,15 +43,17 @@ struct ImportView: View {
                 if working { ProgressView().controlSize(.small); Text("Decrypting…").foregroundStyle(.secondary) }
                 Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                if step != .done { Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction) }
+                if step != .done {
+                    Button("Cancel", role: .cancel) { file?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                }
                 switch step {
                 case .choose: EmptyView()
-                case .password: primary("Unlock", unlock)
+                case .password: primary("Unlock", unlock).disabled(working)
                 case .review: primary("Import \(count(plan?.connectionCount() ?? 0, "connection"))", run).disabled(plan?.connectionCount() == 0 && plan?.folderCount() == 0)
                 case .done: primary("Done") { dismiss() }
                 }
             }
-            .controlSize(.large).disabled(working)
+            .controlSize(.large)
         }
         .padding(22).frame(width: 720).tint(.accentFill)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.xml, .data]) { result in
@@ -151,11 +153,12 @@ struct ImportView: View {
     private func open(_ url: URL) {
         fileName = url.lastPathComponent
         work {
-            let file = try ImportFile.open(path: url.path)
-            return (file, file.needsPassword() ? nil : try file.unlock(password: ""))
-        } then: { (opened: (ImportFile, ImportPlan?)) in
-            file = opened.0
-            if let plan = opened.1 { show(plan) } else { step = .password }
+            try ImportFile.open(path: url.path)
+        } then: { opened in
+            file = opened // so that Cancel can stop the decryption
+            work { opened.needsPassword() ? nil : try opened.unlock(password: "") } then: { plan in
+                if let plan { show(plan) } else { step = .password }
+            }
         }
     }
 
@@ -189,8 +192,14 @@ struct ImportView: View {
         problem = ""
         working = true
         Task {
-            do { done(try await Task.detached(operation: job).value) } catch { problem = userMessage(error) }
-            working = false
+            do {
+                let result = try await Task.detached(operation: job).value
+                working = false
+                done(result)
+            } catch {
+                working = false
+                problem = userMessage(error)
+            }
         }
     }
 }

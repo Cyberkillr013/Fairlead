@@ -97,7 +97,7 @@ struct BackupsView: View {
                 ScrollView { details.frame(maxWidth: .infinity, alignment: .leading).padding(14) }
                     .background(.primary.opacity(0.05), in: .rect(cornerRadius: 10))
             }
-            .frame(height: 300)
+            .frame(height: 360)
             HStack {
                 Button("Delete Backup…", role: .destructive) { deleting = true }.disabled(selection == nil)
                 Spacer()
@@ -113,7 +113,7 @@ struct BackupsView: View {
             }
             .controlSize(.large)
         }
-        .padding(22).frame(width: 640).tint(.accentFill)
+        .padding(22).frame(width: 700).tint(.accentFill)
         .onAppear(perform: reload)
         .onChange(of: selection) { show() }
         .confirmationDialog("Delete this backup?", isPresented: $deleting) {
@@ -137,6 +137,8 @@ struct BackupsView: View {
                 part("Comes back", preview.returning)
                 part("Goes back to an older version", preview.changed)
                 part("Will be removed", preview.removed)
+                listing("Goes to another server", preview.newTargets.filter { $0.old != nil }.map { ($0.name + ($0.isGateway ? " (gateway)" : ""), "\($0.old ?? "") → \($0.new)") }, warning: true)
+                listing("Commands, off until you check them", preview.commands.map { ("\($0.name), \($0.setting)", $0.value) }, warning: true)
                 if !preview.weaker.isEmpty {
                     Label("Weaker security than now: \(names(preview.weaker))", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
                 }
@@ -154,6 +156,20 @@ struct BackupsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(title) (\(list.count))").fontWeight(.semibold)
                 Text(names(list)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Values can come from a file that someone changed, so they are shown as plain text.
+    @ViewBuilder private func listing(_ title: String, _ list: [(String, String)], warning: Bool) -> some View {
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("\(title) (\(list.count))", systemImage: "exclamationmark.triangle.fill").fontWeight(.semibold).foregroundStyle(Color.caution)
+                ForEach(Array(list.prefix(50).enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: line.0).foregroundStyle(.secondary)
+                    Text(verbatim: line.1).font(.callout.monospaced()).lineLimit(4).textSelection(.enabled)
+                }
+                if list.count > 50 { Text("and \(list.count - 50) more") }
             }
         }
     }
