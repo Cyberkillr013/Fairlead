@@ -31,6 +31,7 @@ typedef enum {
 	FAIRLEAD_RDP_ERROR_REDIRECT_REFUSED = 11,   // server wanted to send us to another computer
 	FAIRLEAD_RDP_ERROR_CONNECTION_LOST = 12,
 	FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER = 13,    // logged off, idle limit, session taken over, ...
+	FAIRLEAD_RDP_ERROR_PICTURE_REFUSED = 14,    // server wants a desktop beyond the limits below
 } fairlead_rdp_error;
 
 typedef enum {
@@ -62,10 +63,19 @@ typedef enum {
 	FAIRLEAD_RDP_CURSOR_IMAGE = 2,
 } fairlead_rdp_cursor_kind;
 
+// The largest desktop, for requests and for what a server may choose. A server that goes
+// beyond it is disconnected, so frame() and resize() never report more.
+#define FAIRLEAD_RDP_MAX_SIDE 8192
+#define FAIRLEAD_RDP_MAX_PIXELS (8192u * 4320)
+
 typedef struct {
 	const uint8_t *pixels; // the whole desktop; B, G, R, unused. The 4th byte is not alpha.
 	uint32_t width, height, stride;
 	uint32_t dirty_x, dirty_y, dirty_width, dirty_height; // always inside the desktop
+	// False while parts of the picture are still black, after connecting or after resize();
+	// true from the frame on that filled the last part. Keep showing the old picture until
+	// then, but not for ever: a server may never paint some part.
+	bool complete;
 } fairlead_rdp_frame;
 
 typedef struct {
@@ -85,11 +95,16 @@ typedef struct {
 	void (*state)(void *ctx, fairlead_rdp_state state, fairlead_rdp_error error,
 	              const char *message);
 	void (*frame)(void *ctx, const fairlead_rdp_frame *frame);
+	// The desktop has a new size: once at the start, then whenever it really changed. Every
+	// frame() after this has the new size, every one before it had the old one.
 	void (*resize)(void *ctx, uint32_t width, uint32_t height);
 	void (*cursor)(void *ctx, const fairlead_rdp_cursor *cursor);
 	// New text on the server's clipboard, only with `share_clipboard`. Line ends are \n,
 	// there is no terminator, and unpaired surrogates have become U+FFFD.
 	void (*clipboard)(void *ctx, const uint16_t *utf16, size_t units);
+	// Whether the server can change the desktop size. Comes with `true` shortly after
+	// connecting, or never. Without it, scale the picture instead.
+	void (*resizable)(void *ctx, bool can_resize);
 } fairlead_rdp_callbacks;
 
 // Zero-initialise, then fill in. Every zero is the safe choice. Strings are copied.
@@ -194,10 +209,18 @@ void fairlead_rdp_focus(fairlead_rdp *rdp, bool caps_lock, bool num_lock);
 // Scancode for an NSEvent.keyCode, or 0 if there is none.
 uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code);
 
-// Asks the server for a new desktop size. The last request wins; resize() reports what
-// the server really did. Servers without display control ignore it.
+// Asks the server for a new desktop size. Call it as often as you like, at any time: at most
+// one request goes out every FAIRLEAD_RDP_RESIZE_INTERVAL_MS, normally only after the one
+// before was answered, and the newest size always wins in the end. resize() reports what the
+// server really did; a size the desktop already has gets no answer. The width is rounded
+// down to an even number, and sizes are kept within 200 and the limits above. Remembered
+// until the server can resize; without effect on servers that cannot.
+#define FAIRLEAD_RDP_RESIZE_INTERVAL_MS 250
 void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t height,
                                uint32_t scale_percent);
+
+// What the last resizable() callback said; false before it.
+bool fairlead_rdp_can_resize(fairlead_rdp *rdp);
 
 // Gives the server the Mac's clipboard text, replacing what was given before; 0 units
 // withdraws it. The server gets nothing but text passed in here. Text the server itself

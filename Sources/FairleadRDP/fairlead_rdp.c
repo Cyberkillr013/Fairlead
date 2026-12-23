@@ -19,11 +19,14 @@
 
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/disp.h>
+#include <freerdp/channels/rdpgfx.h>
 #include <freerdp/client.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/rdpgfx.h>
+#include <freerdp/codec/region.h>
 #include <freerdp/error.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
@@ -50,6 +53,17 @@
 // Longest message of a channel that is put together in memory; FreeRDP itself would let
 // the server go up to 4 GB.
 #define MAX_CHANNEL_MESSAGE (16u * 1024 * 1024)
+// A size request without an answer: when a newer one may follow, when it is repeated, and
+// how often it is sent before giving up. Servers drop requests that come at a bad moment.
+#define SIZE_OVERTAKE_MS 1000
+#define SIZE_REPEAT_MS 3000
+#define SIZE_ATTEMPTS 3
+// What a server may make the graphics pipeline keep, in pixels of 4 bytes: surfaces for three
+// of the largest desktops, and a cache a little above the 100 MB of MS-RDPEGFX. Every item
+// counts a bit extra, so that very many tiny ones are limited too.
+#define MAX_SURFACE_PIXELS (3ull * FAIRLEAD_RDP_MAX_PIXELS)
+#define MAX_CACHE_PIXELS (32ull * 1024 * 1024)
+#define ITEM_EXTRA_PIXELS 256
 // Seconds without any answer until a connection counts as lost.
 #define LOST_AFTER 10
 
@@ -71,6 +85,17 @@ typedef struct {
 	uint8_t *pixels;
 } cursor_t;
 
+// What the server keeps in the graphics pipeline, to limit it. FreeRDP itself does not.
+typedef struct {
+	pcRdpgfxResetGraphics reset;
+	pcRdpgfxCreateSurface create;
+	pcRdpgfxDeleteSurface remove;
+	pcRdpgfxSurfaceToCache store;
+	pcRdpgfxEvictCacheEntry evict;
+	uint64_t surface_pixels, cache_pixels;
+	uint32_t surfaces[UINT16_MAX + 1], cached[UINT16_MAX + 1]; // pixels by id, 0 = not there
+} graphics_t;
+
 struct fairlead_rdp {
 	fairlead_rdp_callbacks callbacks;
 	void *ctx;
@@ -87,7 +112,17 @@ struct fairlead_rdp {
 	// Only touched on the connection's thread.
 	DispClientContext *disp;
 	CliprdrClientContext *clip;
-	bool disp_ready;
+	graphics_t *graphics;
+	uint64_t max_area; // the server's own limit in pixels, 0 = unknown
+	// The size request under way.
+	uint32_t sent_width, sent_height, sent_scale;
+	uint64_t sent_at_ms;
+	int sent_attempts, unanswered;
+	bool size_pending;
+	// What has been painted since the desktop got its size, until that is everything.
+	REGION16 painted;
+	bool complete;
+	bool picture_refused;
 	bool certificate_accepted, certificate_refused, redirect_refused, no_credentials;
 
 	// Everything below is guarded by `lock`.
@@ -101,7 +136,8 @@ struct fairlead_rdp {
 	HANDLE wake;
 	input_event *queue;
 	size_t queue_len, queue_cap;
-	bool size_wanted;
+	bool can_resize;
+	bool size_wanted; // until answered or given up
 	uint32_t want_width, want_height, want_scale;
 
 	// Clipboard. FreeRDP calls its clipboard functions on a thread of its own; they only
@@ -192,6 +228,9 @@ const char *fairlead_rdp_error_text(fairlead_rdp_error error)
 		return "The connection was lost.";
 	case FAIRLEAD_RDP_ERROR_ENDED_BY_SERVER:
 		return "The computer ended the session.";
+	case FAIRLEAD_RDP_ERROR_PICTURE_REFUSED:
+		return "The computer sent a picture that is too large or not valid, so the connection was "
+		       "ended.";
 	}
 	return "Unknown error.";
 }
@@ -540,6 +579,19 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 
 // MARK: Picture and cursor
 
+static bool desktop_fits(uint64_t width, uint64_t height)
+{
+	return width > 0 && height > 0 && width <= FAIRLEAD_RDP_MAX_SIDE &&
+	       height <= FAIRLEAD_RDP_MAX_SIDE && width * height <= FAIRLEAD_RDP_MAX_PIXELS;
+}
+
+// Ends the connection. Nothing of the refused size may have been allocated before.
+static void refuse_picture(rdpContext *context)
+{
+	owner_of(context)->picture_refused = true;
+	freerdp_abort_connect_context(context);
+}
+
 static BOOL begin_paint(rdpContext *context)
 {
 	HGDI_WND hwnd = context->gdi->primary->hdc->hwnd;
@@ -548,11 +600,52 @@ static BOOL begin_paint(rdpContext *context)
 	return TRUE;
 }
 
+static void start_picture(fairlead_rdp *rdp)
+{
+	region16_clear(&rdp->painted);
+	rdp->complete = false;
+}
+
+// Adds what was just painted. `hwnd->invalid` is only the box around all of it, so the
+// single parts count.
+static void note_painted(fairlead_rdp *rdp, const rdpGdi *gdi)
+{
+	if (rdp->complete)
+		return;
+	const HGDI_WND hwnd = gdi->primary->hdc->hwnd;
+	const int width = gdi->width, height = gdi->height; // at most MAX_SIDE
+	for (int i = 0; i < hwnd->ninvalid; i++) {
+		const GDI_RGN *part = &hwnd->cinvalid[i];
+		const RECTANGLE_16 rect = {
+			.left = (UINT16)MAX(MIN(part->x, width), 0),
+			.top = (UINT16)MAX(MIN(part->y, height), 0),
+			.right = (UINT16)MAX(MIN((int64_t)part->x + part->w, width), 0),
+			.bottom = (UINT16)MAX(MIN((int64_t)part->y + part->h, height), 0),
+		};
+		if (rect.left < rect.right && rect.top < rect.bottom &&
+		    !region16_union_rect(&rdp->painted, &rdp->painted, &rect))
+			return;
+	}
+	// The region's rectangles never overlap.
+	UINT32 count = 0;
+	const RECTANGLE_16 *rects = region16_rects(&rdp->painted, &count);
+	uint64_t area = 0;
+	for (UINT32 i = 0; i < count; i++)
+		area += (uint64_t)(rects[i].right - rects[i].left) * (rects[i].bottom - rects[i].top);
+	if (area == (uint64_t)width * (uint64_t)height) {
+		rdp->complete = true;
+		region16_clear(&rdp->painted);
+	}
+}
+
 static BOOL end_paint(rdpContext *context)
 {
 	fairlead_rdp *rdp = owner_of(context);
 	const rdpGdi *gdi = context->gdi;
 	const HGDI_RGN dirty = gdi->primary->hdc->hwnd->invalid;
+	if (rdp->picture_refused)
+		return TRUE;
+	note_painted(rdp, gdi);
 	if (dirty->null || !rdp->callbacks.frame || gdi->width <= 0 || gdi->height <= 0)
 		return TRUE;
 
@@ -570,6 +663,7 @@ static BOOL end_paint(rdpContext *context)
 		.dirty_y = (uint32_t)top,
 		.dirty_width = (uint32_t)(right - left),
 		.dirty_height = (uint32_t)(bottom - top),
+		.complete = rdp->complete,
 	};
 	rdp->callbacks.frame(rdp->ctx, &frame);
 	return TRUE;
@@ -581,13 +675,44 @@ static void report_size(fairlead_rdp *rdp, const rdpGdi *gdi)
 		rdp->callbacks.resize(rdp->ctx, (uint32_t)gdi->width, (uint32_t)gdi->height);
 }
 
+// The server changed the size, by a new graphics output or by deactivating and
+// reactivating the session. Both end up here.
+static void size_answered(fairlead_rdp *rdp, uint32_t width, uint32_t height)
+{
+	if (rdp->unanswered > 0)
+		rdp->unanswered--;
+	// Another size than asked for is an older request's answer if one is still open;
+	// otherwise the server chose it, and that is its answer.
+	const bool fits = width == rdp->sent_width && height == rdp->sent_height;
+	if (!rdp->size_pending || (!fits && rdp->unanswered > 0))
+		return;
+	rdp->size_pending = false;
+	rdp->unanswered = 0;
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->want_width == rdp->sent_width && rdp->want_height == rdp->sent_height &&
+	    rdp->want_scale == rdp->sent_scale)
+		rdp->size_wanted = false;
+	pthread_mutex_unlock(&rdp->lock);
+}
+
 static BOOL desktop_resize(rdpContext *context)
 {
 	const UINT32 width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
 	const UINT32 height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
-	if (!gdi_resize(context->gdi, width, height))
+	fairlead_rdp *rdp = owner_of(context);
+	const rdpGdi *gdi = context->gdi;
+	if (!desktop_fits(width, height)) {
+		refuse_picture(context);
 		return FALSE;
-	report_size(owner_of(context), context->gdi);
+	}
+	const bool changed = (uint32_t)gdi->width != width || (uint32_t)gdi->height != height;
+	if (!gdi_resize(context->gdi, width, height)) // keeps the picture if nothing changed
+		return FALSE;
+	size_answered(rdp, width, height);
+	if (changed) {
+		start_picture(rdp);
+		report_size(rdp, gdi);
+	}
 	return TRUE;
 }
 
@@ -655,6 +780,100 @@ static BOOL cursor_position(rdpContext *context, UINT32 x, UINT32 y)
 {
 	(void)context, (void)x, (void)y;
 	return TRUE;
+}
+
+// MARK: Graphics pipeline limits
+
+static rdpContext *graphics_context(RdpgfxClientContext *gfx)
+{
+	return ((rdpGdi *)gfx->custom)->context;
+}
+
+static UINT limited_reset(RdpgfxClientContext *gfx, const RDPGFX_RESET_GRAPHICS_PDU *reset)
+{
+	rdpContext *context = graphics_context(gfx);
+	if (!desktop_fits(reset->width, reset->height)) {
+		refuse_picture(context);
+		return ERROR_INVALID_DATA;
+	}
+	return owner_of(context)->graphics->reset(gfx, reset);
+}
+
+static UINT limited_remove(RdpgfxClientContext *gfx, const RDPGFX_DELETE_SURFACE_PDU *surface)
+{
+	graphics_t *g = owner_of(graphics_context(gfx))->graphics;
+	g->surface_pixels -= g->surfaces[surface->surfaceId];
+	g->surfaces[surface->surfaceId] = 0;
+	return g->remove(gfx, surface);
+}
+
+static UINT limited_create(RdpgfxClientContext *gfx, const RDPGFX_CREATE_SURFACE_PDU *surface)
+{
+	rdpContext *context = graphics_context(gfx);
+	graphics_t *g = owner_of(context)->graphics;
+	if (g->surfaces[surface->surfaceId] != 0) { // FreeRDP would lose the old one's memory
+		const RDPGFX_DELETE_SURFACE_PDU old = { .surfaceId = surface->surfaceId };
+		(void)limited_remove(gfx, &old);
+	}
+	const uint32_t pixels = (uint32_t)surface->width * surface->height + ITEM_EXTRA_PIXELS;
+	if (!desktop_fits(surface->width, surface->height) ||
+	    g->surface_pixels + pixels > MAX_SURFACE_PIXELS) {
+		refuse_picture(context);
+		return ERROR_INVALID_DATA;
+	}
+	const UINT result = g->create(gfx, surface);
+	if (result == CHANNEL_RC_OK) {
+		g->surfaces[surface->surfaceId] = pixels;
+		g->surface_pixels += pixels;
+	}
+	return result;
+}
+
+static UINT limited_evict(RdpgfxClientContext *gfx, const RDPGFX_EVICT_CACHE_ENTRY_PDU *entry)
+{
+	graphics_t *g = owner_of(graphics_context(gfx))->graphics;
+	g->cache_pixels -= g->cached[entry->cacheSlot];
+	g->cached[entry->cacheSlot] = 0;
+	return g->evict(gfx, entry);
+}
+
+static UINT limited_store(RdpgfxClientContext *gfx, const RDPGFX_SURFACE_TO_CACHE_PDU *store)
+{
+	rdpContext *context = graphics_context(gfx);
+	graphics_t *g = owner_of(context)->graphics;
+	const RECTANGLE_16 *rect = &store->rectSrc;
+	const uint32_t width = rect->right > rect->left ? rect->right - rect->left : 0;
+	const uint32_t height = rect->bottom > rect->top ? rect->bottom - rect->top : 0;
+	const uint32_t pixels = width * height + ITEM_EXTRA_PIXELS;
+	if (g->cache_pixels - g->cached[store->cacheSlot] + pixels > MAX_CACHE_PIXELS) {
+		refuse_picture(context);
+		return ERROR_INVALID_DATA;
+	}
+	const UINT result = g->store(gfx, store); // empties the slot first, by limited_evict
+	if (result == CHANNEL_RC_OK) {
+		g->cached[store->cacheSlot] = pixels;
+		g->cache_pixels += pixels;
+	}
+	return result;
+}
+
+static bool limit_graphics(fairlead_rdp *rdp, RdpgfxClientContext *gfx)
+{
+	free(rdp->graphics);
+	graphics_t *g = rdp->graphics = calloc(1, sizeof(*g));
+	if (!g)
+		return false;
+	g->reset = gfx->ResetGraphics;
+	g->create = gfx->CreateSurface;
+	g->remove = gfx->DeleteSurface;
+	g->store = gfx->SurfaceToCache;
+	g->evict = gfx->EvictCacheEntry;
+	gfx->ResetGraphics = limited_reset;
+	gfx->CreateSurface = limited_create;
+	gfx->DeleteSurface = limited_remove;
+	gfx->SurfaceToCache = limited_store;
+	gfx->EvictCacheEntry = limited_evict;
+	return true;
 }
 
 // MARK: Clipboard, server side (these run on FreeRDP's clipboard thread)
@@ -922,12 +1141,21 @@ static int connect_socket(rdpContext *context, rdpSettings *settings, const char
 	return fd;
 }
 
+static void set_can_resize(fairlead_rdp *rdp, bool can)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool changed = rdp->can_resize != can;
+	rdp->can_resize = can;
+	pthread_mutex_unlock(&rdp->lock);
+	if (changed && rdp->callbacks.resizable)
+		rdp->callbacks.resizable(rdp->ctx, can);
+}
+
 static UINT display_caps(DispClientContext *disp, UINT32 monitors, UINT32 factor_a, UINT32 factor_b)
 {
-	(void)monitors, (void)factor_a, (void)factor_b;
 	fairlead_rdp *rdp = disp->custom;
-	rdp->disp_ready = true;
-	SetEvent(rdp->wake); // a size may be waiting
+	rdp->max_area = (uint64_t)MIN(monitors, 1024) * MIN(factor_a, 65536) * MIN(factor_b, 65536);
+	set_can_resize(rdp, true); // a size may be waiting; run_session looks at it next
 	return CHANNEL_RC_OK;
 }
 
@@ -947,6 +1175,9 @@ static void channel_connected(void *context, const ChannelConnectedEventArgs *ev
 		rdp->clip->ServerFormatDataResponse = clip_server_data;
 	} else {
 		freerdp_client_OnChannelConnectedEventHandler(context, event);
+		if (strcmp(event->name, RDPGFX_DVC_CHANNEL_NAME) == 0 &&
+		    !limit_graphics(rdp, event->pInterface))
+			refuse_picture(context);
 	}
 }
 
@@ -955,7 +1186,7 @@ static void channel_disconnected(void *context, const ChannelDisconnectedEventAr
 	fairlead_rdp *rdp = owner_of(context);
 	if (strcmp(event->name, DISP_DVC_CHANNEL_NAME) == 0) {
 		rdp->disp = NULL;
-		rdp->disp_ready = false;
+		set_can_resize(rdp, false);
 	} else if (strcmp(event->name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
 		rdp->clip = NULL;
 	} else {
@@ -999,6 +1230,11 @@ static BOOL post_connect(freerdp *instance)
 	if (!rdp->certificate_accepted || !protocol_allowed(rdp, context->settings))
 		return FALSE;
 
+	if (!desktop_fits(freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth),
+	                  freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight))) {
+		refuse_picture(context);
+		return FALSE;
+	}
 	if (!gdi_init(instance, PIXEL_FORMAT_BGRX32))
 		return FALSE;
 	const rdpPointer pointer = {
@@ -1014,6 +1250,8 @@ static BOOL post_connect(freerdp *instance)
 	context->update->BeginPaint = begin_paint;
 	context->update->EndPaint = end_paint;
 	context->update->DesktopResize = desktop_resize;
+	rdp->sent_scale = rdp->options.scale_percent;
+	start_picture(rdp);
 	report_size(rdp, context->gdi);
 	return TRUE;
 }
@@ -1065,6 +1303,8 @@ static fairlead_rdp_error classify(fairlead_rdp *rdp, UINT32 code, bool was_conn
 
 	if (cancelled)
 		return FAIRLEAD_RDP_ERROR_CANCELLED;
+	if (rdp->picture_refused)
+		return FAIRLEAD_RDP_ERROR_PICTURE_REFUSED;
 	if (rdp->redirect_refused)
 		return FAIRLEAD_RDP_ERROR_REDIRECT_REFUSED;
 	if (rdp->certificate_refused)
@@ -1199,23 +1439,67 @@ static void *watchdog(void *argument)
 	return NULL;
 }
 
-static void send_size(fairlead_rdp *rdp)
+// Sends the wanted size if this is the moment. Returns after how many milliseconds to look
+// again, or INFINITE if only an event can change anything.
+static DWORD send_size(fairlead_rdp *rdp, rdpContext *context)
 {
 	pthread_mutex_lock(&rdp->lock);
-	const bool wanted = rdp->size_wanted && rdp->disp && rdp->disp_ready;
-	const uint32_t scale = rdp->want_scale;
-	DISPLAY_CONTROL_MONITOR_LAYOUT layout = {
-		.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY,
-		.Width = rdp->want_width,
-		.Height = rdp->want_height,
-		.DesktopScaleFactor = scale,
-		.DeviceScaleFactor = scale >= 180 ? 180 : scale >= 140 ? 140 : 100,
-	};
-	if (wanted)
+	// More than the server's own limit would be ignored by it.
+	if (rdp->max_area >= 200 * 200 && (uint64_t)rdp->want_width * rdp->want_height > rdp->max_area)
+		rdp->want_height = (uint32_t)MAX(rdp->max_area / rdp->want_width, 200);
+	const bool wanted = rdp->size_wanted && rdp->can_resize;
+	const uint32_t width = rdp->want_width, height = rdp->want_height, scale = rdp->want_scale;
+	pthread_mutex_unlock(&rdp->lock);
+	if (!wanted || !rdp->disp || !freerdp_is_active_state(context))
+		return INFINITE;
+
+	const bool same_size = (uint32_t)context->gdi->width == width &&
+	                       (uint32_t)context->gdi->height == height;
+	const bool repeated = rdp->size_pending && width == rdp->sent_width &&
+	                      height == rdp->sent_height && scale == rdp->sent_scale;
+	const bool nothing_to_do = !rdp->size_pending && same_size && scale == rdp->sent_scale;
+	const uint64_t now = now_ns() / 1000000, passed = now - rdp->sent_at_ms;
+	const uint64_t wait = repeated            ? SIZE_REPEAT_MS
+	                      : rdp->size_pending ? SIZE_OVERTAKE_MS
+	                                          : FAIRLEAD_RDP_RESIZE_INTERVAL_MS;
+	if (!nothing_to_do && rdp->sent_at_ms != 0 && passed < wait)
+		return (DWORD)(wait - passed);
+
+	if (repeated && rdp->sent_attempts >= SIZE_ATTEMPTS) { // give up
+		rdp->size_pending = false;
+		rdp->unanswered = 0;
+	} else if (!nothing_to_do) {
+		// Millimetres at the usual 96 dots per inch. Values outside 10 ... 10000 are invalid.
+		const uint32_t dots = 96 * scale;
+		DISPLAY_CONTROL_MONITOR_LAYOUT layout = {
+			.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY,
+			.Width = width,
+			.Height = height,
+			.PhysicalWidth = MAX(MIN(width * 2540 / dots, 10000), 10),
+			.PhysicalHeight = MAX(MIN(height * 2540 / dots, 10000), 10),
+			.Orientation = ORIENTATION_LANDSCAPE,
+			.DesktopScaleFactor = scale,
+			.DeviceScaleFactor = scale >= 180 ? 180 : scale >= 140 ? 140 : 100,
+		};
+		(void)rdp->disp->SendMonitorLayout(rdp->disp, 1, &layout);
+		rdp->sent_attempts = repeated ? rdp->sent_attempts + 1 : 1;
+		rdp->sent_width = width;
+		rdp->sent_height = height;
+		rdp->sent_scale = scale;
+		rdp->sent_at_ms = now;
+		// If only the scale changed there may be no answer to wait for.
+		rdp->size_pending = rdp->size_pending || !same_size;
+		if (rdp->size_pending) {
+			rdp->unanswered++;
+			return SIZE_REPEAT_MS;
+		}
+	}
+	// Done, unless a newer wish came in meanwhile; then its event wakes us.
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->want_width == width && rdp->want_height == height && rdp->want_scale == scale)
 		rdp->size_wanted = false;
 	pthread_mutex_unlock(&rdp->lock);
-	if (wanted)
-		(void)rdp->disp->SendMonitorLayout(rdp->disp, 1, &layout);
+	return INFINITE;
 }
 
 static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
@@ -1253,24 +1537,31 @@ static bool send_queued(fairlead_rdp *rdp, rdpInput *input)
 	if (events)
 		memset_s(events, count * sizeof(*events), 0, count * sizeof(*events));
 	free(events);
-	send_size(rdp);
-	send_clipboard_offer(rdp);
 	return ok;
 }
 
 static void run_session(fairlead_rdp *rdp, rdpContext *context)
 {
+	DWORD timeout = 0;
 	while (!freerdp_shall_disconnect_context(context)) {
 		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = { rdp->wake };
 		const DWORD count = freerdp_get_event_handles(context, &handles[1],
 		                                              MAXIMUM_WAIT_OBJECTS - 1);
 		if (count == 0)
 			break;
-		if (WaitForMultipleObjects(count + 1, handles, FALSE, INFINITE) == WAIT_FAILED)
+		if (WaitForMultipleObjects(count + 1, handles, FALSE, timeout) == WAIT_FAILED)
 			break;
-		ResetEvent(rdp->wake); // before reading the queue, so nothing is missed
-		if (!send_queued(rdp, context->input) || !freerdp_check_event_handles(context))
+		ResetEvent(rdp->wake); // before looking at what it stands for, so nothing is missed
+		if (!freerdp_check_event_handles(context))
 			break;
+		// While a server deactivates and reactivates the session to change its size, FreeRDP
+		// throws input away. Keep it, or a released key would stay down on the server.
+		if (freerdp_is_active_state(context)) {
+			if (!send_queued(rdp, context->input))
+				break;
+			send_clipboard_offer(rdp);
+		}
+		timeout = send_size(rdp, context);
 		deliver_clipboard(rdp);
 	}
 }
@@ -1293,6 +1584,8 @@ static void destroy(fairlead_rdp *rdp)
 	free(rdp->queue);
 	if (rdp->wake)
 		CloseHandle(rdp->wake);
+	region16_uninit(&rdp->painted);
+	free(rdp->graphics);
 	pthread_cond_destroy(&rdp->changed);
 	pthread_mutex_destroy(&rdp->lock);
 	free(rdp);
@@ -1446,6 +1739,7 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	}
 	pthread_mutex_init(&rdp->lock, NULL);
 	pthread_cond_init(&rdp->changed, NULL);
+	region16_init(&rdp->painted);
 	rdp->callbacks = *callbacks;
 	rdp->ctx = ctx;
 	rdp->options = *options;
@@ -1503,9 +1797,8 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	if (o->connect_timeout_ms == 0)
 		o->connect_timeout_ms = 30000;
 	if (!host_is_plain(rdp->host) || o->width < DISPLAY_CONTROL_MIN_MONITOR_WIDTH ||
-	    o->width > DISPLAY_CONTROL_MAX_MONITOR_WIDTH ||
 	    o->height < DISPLAY_CONTROL_MIN_MONITOR_HEIGHT ||
-	    o->height > DISPLAY_CONTROL_MAX_MONITOR_HEIGHT || o->scale_percent < 100 ||
+	    !desktop_fits(o->width, o->height) || o->scale_percent < 100 ||
 	    o->scale_percent > 500 || !options_fit(o)) {
 		destroy(rdp);
 		return NULL;
@@ -1706,14 +1999,25 @@ void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t heigh
 {
 	if (!rdp)
 		return;
-	width = MAX(MIN(width, DISPLAY_CONTROL_MAX_MONITOR_WIDTH), DISPLAY_CONTROL_MIN_MONITOR_WIDTH);
-	height =
-	    MAX(MIN(height, DISPLAY_CONTROL_MAX_MONITOR_HEIGHT), DISPLAY_CONTROL_MIN_MONITOR_HEIGHT);
+	width = MAX(MIN(width, FAIRLEAD_RDP_MAX_SIDE), DISPLAY_CONTROL_MIN_MONITOR_WIDTH);
+	width &= ~1u; // the protocol wants an even width
+	height = MAX(MIN(height, MIN(FAIRLEAD_RDP_MAX_SIDE, FAIRLEAD_RDP_MAX_PIXELS / width)),
+	             DISPLAY_CONTROL_MIN_MONITOR_HEIGHT);
 	pthread_mutex_lock(&rdp->lock);
-	rdp->want_width = width & ~1u; // the protocol wants an even width
+	rdp->want_width = width;
 	rdp->want_height = height;
 	rdp->want_scale = scale_percent == 0 ? 100 : MAX(MIN(scale_percent, 500), 100);
 	rdp->size_wanted = true;
 	SetEvent(rdp->wake);
 	pthread_mutex_unlock(&rdp->lock);
+}
+
+bool fairlead_rdp_can_resize(fairlead_rdp *rdp)
+{
+	if (!rdp)
+		return false;
+	pthread_mutex_lock(&rdp->lock);
+	const bool can = rdp->can_resize;
+	pthread_mutex_unlock(&rdp->lock);
+	return can;
 }
