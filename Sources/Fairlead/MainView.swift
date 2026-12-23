@@ -111,32 +111,31 @@ struct ToolbarRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 10) {
-                if !model.sidebarVisible {
-                    IconButton("Show Sidebar", "sidebar.left") { model.toggleSidebar() }
-                        .padding(3)
-                        .padding(.leading, 72) // the glass also carries the window buttons
-                        .controlGlass()
-                }
-                HStack(spacing: 0) {
-                    IconButton("New Connection (⌘N)", "plus") { model.add(.rdp) }
-                    IconButton("New Folder (⇧⌘N)", "folder.badge.plus") { model.add(.folder) }
-                    IconButton("Import from mRemoteNG (⇧⌘I)", "square.and.arrow.down") { model.showsImport = true }
-                }
-                .padding(3).controlGlass()
-                Spacer(minLength: 0)
-                QuickConnectBar().frame(maxWidth: 480)
-                Spacer(minLength: 0)
-                HStack(spacing: 0) {
-                    IconButton(model.layout.isSplit ? "Merge Panes" : "Split Side by Side", "rectangle.split.2x1") { model.toggleSplit() }
-                        .disabled(!model.layout.canSplit)
-                    IconButton("Reconnect (arrives with real sessions)", "arrow.clockwise") {}.disabled(true)
-                    IconButton("Disconnect", "power") { model.closeActive() }
-                        .disabled(model.layout.activeTab == nil)
-                }
-                .padding(3).controlGlass()
+        // Not in a GlassEffectContainer: that draws the glass over the buttons and text.
+        HStack(spacing: 10) {
+            if !model.sidebarVisible {
+                IconButton("Show Sidebar", "sidebar.left") { model.toggleSidebar() }
+                    .padding(3)
+                    .padding(.leading, 72) // the glass also carries the window buttons
+                    .controlGlass()
             }
+            HStack(spacing: 0) {
+                IconButton("New Connection (⌘N)", "plus") { model.add(.rdp) }
+                IconButton("New Folder (⇧⌘N)", "folder.badge.plus") { model.add(.folder) }
+                IconButton("Import from mRemoteNG (⇧⌘I)", "square.and.arrow.down") { model.showsImport = true }
+            }
+            .padding(3).controlGlass()
+            Spacer(minLength: 0)
+            QuickConnectBar().frame(maxWidth: 480)
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                IconButton(model.layout.isSplit ? "Merge Panes" : "Split Side by Side", "rectangle.split.2x1") { model.toggleSplit() }
+                    .disabled(!model.layout.canSplit)
+                IconButton("Reconnect (arrives with real sessions)", "arrow.clockwise") {}.disabled(true)
+                IconButton("Disconnect", "power") { model.closeActive() }
+                    .disabled(model.layout.activeTab == nil)
+            }
+            .padding(3).controlGlass()
         }
         .frame(height: 38)
     }

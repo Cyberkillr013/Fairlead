@@ -100,20 +100,27 @@ struct TransparentWindow: NSViewRepresentable {
             window.minSize = NSSize(width: 860, height: 560)
             window.tabbingMode = .disallowed
             placeButtons()
+            // AppKit moves the buttons back whenever it lays out the title bar. Watching
+            // the button itself puts it right before the next frame, so nothing jumps.
+            if let close = window.standardWindowButton(.closeButton) {
+                close.postsFrameChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(placeButtons), name: NSView.frameDidChangeNotification, object: close)
+            }
             for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didExitFullScreenNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(placeButtons), name: name, object: window)
             }
         }
 
         /// Moves the close, minimise and zoom buttons clear of the panel's rounded
-        /// corner. AppKit puts them back on resize, hence the notifications.
+        /// corner.
         @objc private func placeButtons() {
             guard let window, !window.styleMask.contains(.fullScreen) else { return }
             for (i, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
                 guard let button = window.standardWindowButton(kind), let bar = button.superview else { continue }
                 let fromTop = 27 - button.frame.height / 2
-                button.setFrameOrigin(NSPoint(x: 22 + CGFloat(i) * 21,
-                                              y: bar.isFlipped ? fromTop : bar.bounds.height - fromTop - button.frame.height))
+                let origin = NSPoint(x: 22 + CGFloat(i) * 21, y: bar.isFlipped ? fromTop : bar.bounds.height - fromTop - button.frame.height)
+                // Only when needed: moving the close button calls this method again.
+                if button.frame.origin != origin { button.setFrameOrigin(origin) }
             }
         }
     }
