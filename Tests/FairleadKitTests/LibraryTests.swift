@@ -172,6 +172,76 @@ private let fakePassword = "Fake-Passw0rd-42"
         #expect(f.mode(try f.library.duplicate(id)) == PasswordMode.ask)
     }
 
+    @Test func gatewayPasswordHasItsOwnEntry() throws {
+        let f = try Fixture()
+        let folder = try f.library.save(Item(new: .folder, name: "f"), gatewayPassword: .set("Fake-Gateway"))
+        let a = try f.library.save(Item(new: .rdp, name: "a", host: "a.example", parent: folder), password: .set(fakePassword))
+        #expect(f.vault.secrets == ["\(folder).gateway": "Fake-Gateway", a: fakePassword])
+        #expect(try f.library.savedPassword(for: a) == fakePassword)
+        #expect(try f.library.savedPassword(.gatewayPassword, for: a) == "Fake-Gateway")
+        #expect(try f.library.savedPassword(for: folder) == nil)
+        #expect(try !f.text().contains("Fake-Gateway"))
+
+        try f.library.set(.gatewayPassword, to: PasswordMode.saved, for: a)
+        #expect(f.library.resolve(.gatewayPassword, for: a).sourceId == folder, "the state can't be faked")
+        try f.library.save(f.library[a]!, gatewayPassword: .set("Fake-Own"))
+        try f.library.save(f.library[a]!, password: .ask)
+        #expect(f.vault.secrets == ["\(folder).gateway": "Fake-Gateway", "\(a).gateway": "Fake-Own"])
+    }
+
+    @Test func gatewayPasswordIsCopiedRestoredAndRemoved() throws {
+        let f = try Fixture()
+        let a = try f.library.save(Item(new: .rdp, name: "a", host: "a.example"), password: .set("one"), gatewayPassword: .set("two"))
+        let copy = try f.library.duplicate(a)
+        #expect(f.vault.secrets[copy] == "one" && f.vault.secrets["\(copy).gateway"] == "two")
+
+        try f.library.delete(copy)
+        try f.library.restore(f.library.backups()[0].name)
+        #expect(f.library.resolve(.gatewayPassword, for: copy).value == PasswordMode.saved)
+        f.vault.secrets["\(copy).gateway"] = nil
+        try f.library.backUpNow()
+        try f.library.restore(f.library.backups().first { $0.manual }!.name)
+        #expect(f.library.resolve(.gatewayPassword, for: copy).value == PasswordMode.ask)
+        #expect(f.mode(copy) == PasswordMode.saved)
+
+        try f.library.delete(copy)
+        try f.library.delete(a)
+        for backup in try f.library.backups() { try f.library.deleteBackup(backup.name) }
+        #expect(f.vault.secrets.isEmpty)
+    }
+
+    @Test func aNewItemIsNotKeptWhenItsPasswordsAreRefused() throws {
+        let f = try Fixture()
+        f.vault.fails = true
+        #expect(throws: KeychainError.self) {
+            try f.library.save(Item(new: .rdp, name: "a", host: "a.example"), gatewayPassword: .set("Fake-Gateway"))
+        }
+        #expect(f.library.items.isEmpty)
+    }
+
+    @Test func importedSettingsWaitForAReview() throws {
+        let f = try Fixture()
+        var item = Item(new: .ssh, name: "a", host: "a.example", own: [.openingCommand: "uptime"])
+        item.needsReview = true
+        let id = try f.library.save(item)
+        #expect(try f.library.effective(for: id)[.openingCommand] == "")
+        #expect(f.library.pendingReview(for: id) == [PendingSetting(field: .openingCommand, value: "uptime", sourceId: id)])
+        try f.library.markReviewed(id)
+        #expect(try f.library.effective(for: id)[.openingCommand] == "uptime")
+        #expect(f.library[id]?.needsReview == false)
+    }
+
+    @Test func everySettingHasATitleAndReadableChoices() {
+        let fields = settingGroups(kind: .folder).flatMap(\.fields)
+        #expect(Set(fields.map(\.title)).count == fields.count)
+        for field in fields {
+            for choice in field.choices ?? [] { #expect(field.display(choice) != choice, "\(field) \(choice)") }
+        }
+        #expect(Field.resolution.display("1024x768") == "1024 × 768")
+        #expect(fieldsFor(kind: .rdp) == [.username, .domain, .password, .clipboard, .resolution], "the panel stays short")
+        #expect(Set(Icon.allCases.map(\.symbol)).count == 24)
+    }
+
     @Test func passwordsDoNotPrint() {
         let change = PasswordChange.set(fakePassword)
         var dumped = ""

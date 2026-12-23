@@ -12,7 +12,7 @@ pub enum ItemKind {
 
 /// Settings that a connection can inherit from its folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, uniffi::Enum)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Field {
     Username,
     Domain,
@@ -20,30 +20,302 @@ pub enum Field {
     Password,
     Clipboard,
     Resolution,
+    TabColor,
+    /// Separated by commas.
+    Tags,
+    UserField,
+    ColorDepth,
+    Wallpaper,
+    Themes,
+    FontSmoothing,
+    DesktopComposition,
+    WindowDrag,
+    MenuAnimations,
+    BitmapCache,
+    NetworkType,
+    Sound,
+    SoundQuality,
+    Microphone,
+    Drives,
+    Printers,
+    SmartCards,
+    KeyCombinations,
+    Console,
+    /// Stricter ways to sign in that keep the password away from the server.
+    CredentialProtection,
+    GatewayUsage,
+    GatewayHost,
+    GatewayLogin,
+    GatewayUsername,
+    GatewayDomain,
+    /// Like [`Field::Password`]: only whether one is saved.
+    GatewayPassword,
+    LoadBalanceInfo,
+    StartProgram,
+    StartFolder,
+    /// Minutes; 0 means never.
+    IdleTimeout,
+    /// One "Key=Value" per line. See `parse_ssh_options`.
+    SshOptions,
+    OpeningCommand,
+    /// The id of an SSH connection, nothing, or [`TUNNEL_MISSING`].
+    Tunnel,
+    /// External tools by name. What a name runs is set up elsewhere.
+    ToolBefore,
+    ToolAfter,
+    ToolMain,
 }
 
 pub const PASSWORD_SAVED: &str = "saved";
 pub const PASSWORD_ASK: &str = "ask";
+/// The tunnel was deleted. The connection must not be opened without it, because
+/// it would then reach a different network than the user meant. Can't be an id.
+pub const TUNNEL_MISSING: &str = "!missing";
+
+type Choices = &'static [(&'static str, &'static str)];
+
+/// Which values a field accepts.
+#[derive(Clone, Copy)]
+pub(crate) enum Rule {
+    /// Values and what to call them.
+    Choice(Choices),
+    Resolution,
+    Username,
+    /// One line of at most this many characters.
+    Text(usize),
+    /// Like `Text`, but it may run something, so it can't hide characters either.
+    Command(usize),
+    ToolName,
+    Host,
+    Color,
+    Minutes,
+    SshOptions,
+    Tunnel,
+}
+
+const ON_OFF: Rule = Rule::Choice(&[("on", "On"), ("off", "Off")]);
+const PASSWORD: Rule = Rule::Choice(&[(PASSWORD_SAVED, "In Keychain"), (PASSWORD_ASK, "Ask every time")]);
+const RESOLUTIONS: Choices = &[
+    ("fit", "Fit to window"),
+    ("smart", "Scale to window"),
+    ("fullscreen", "Full screen"),
+    ("1280x800", "1280 × 800"),
+    ("1600x900", "1600 × 900"),
+    ("1920x1080", "1920 × 1080"),
+    ("2560x1440", "2560 × 1440"),
+];
 
 impl Field {
-    pub const ALL: [Field; 5] = [Field::Username, Field::Domain, Field::Password, Field::Clipboard, Field::Resolution];
+    /// Fields that hold a password state, whose password is in the Keychain.
+    pub(crate) const PASSWORDS: [Field; 2] = [Field::Password, Field::GatewayPassword];
 
-    pub fn app_default(self) -> &'static str {
+    /// Title, default and accepted values. Whatever gives a server access to this
+    /// Mac is off unless the user turns it on. (The clipboard was on from the start.)
+    pub(crate) fn spec(self) -> (&'static str, &'static str, Rule) {
+        use Rule::{Choice, Command, Text};
         match self {
-            Field::Username | Field::Domain => "",
-            Field::Password => PASSWORD_ASK,
-            Field::Clipboard => "on",
-            Field::Resolution => "fit",
+            Field::Username => ("Username", "", Rule::Username),
+            Field::Domain => ("Domain", "", Text(256)),
+            Field::Password => ("Password", PASSWORD_ASK, PASSWORD),
+            Field::Clipboard => ("Clipboard", "on", ON_OFF),
+            Field::Resolution => ("Resolution", "fit", Rule::Resolution),
+            Field::TabColor => ("Tab color", "", Rule::Color),
+            Field::Tags => ("Tags", "", Text(500)),
+            Field::UserField => ("User field", "", Text(1000)),
+            Field::ColorDepth => (
+                "Color depth",
+                "32",
+                Choice(&[("32", "32-bit"), ("24", "24-bit"), ("16", "16-bit"), ("15", "15-bit"), ("8", "256 colors")]),
+            ),
+            Field::Wallpaper => ("Wallpaper", "on", ON_OFF),
+            Field::Themes => ("Themes", "on", ON_OFF),
+            Field::FontSmoothing => ("Font smoothing", "on", ON_OFF),
+            Field::DesktopComposition => ("Desktop composition", "on", ON_OFF),
+            Field::WindowDrag => ("Show windows while dragging", "on", ON_OFF),
+            Field::MenuAnimations => ("Menu animations", "on", ON_OFF),
+            Field::BitmapCache => ("Bitmap caching", "on", ON_OFF),
+            Field::NetworkType => (
+                "Network type",
+                "auto",
+                Choice(&[
+                    ("auto", "Detect automatically"),
+                    ("lan", "Local network"),
+                    ("wan", "Wide area network"),
+                    ("broadband_high", "Fast broadband"),
+                    ("satellite", "Satellite"),
+                    ("broadband_low", "Slow broadband"),
+                    ("modem", "Modem"),
+                ]),
+            ),
+            Field::Sound => {
+                ("Sound", "off", Choice(&[("off", "Don't play"), ("local", "Play on this Mac"), ("remote", "Play on the server")]))
+            }
+            Field::SoundQuality => {
+                ("Sound quality", "dynamic", Choice(&[("dynamic", "Automatic"), ("medium", "Medium"), ("high", "High")]))
+            }
+            Field::Microphone => ("Microphone", "off", ON_OFF),
+            Field::Drives => ("Folders", "off", Choice(&[("off", "Not shared")])),
+            Field::Printers => ("Printers", "off", ON_OFF),
+            Field::SmartCards => ("Smart cards", "off", ON_OFF),
+            Field::KeyCombinations => ("Send key combinations", "off", ON_OFF),
+            Field::Console => ("Admin session", "off", ON_OFF),
+            Field::CredentialProtection => (
+                "Credential protection",
+                "off",
+                Choice(&[("off", "Standard"), ("restricted_admin", "Restricted Admin"), ("remote_guard", "Remote Credential Guard")]),
+            ),
+            Field::GatewayUsage => ("Use gateway", "never", Choice(&[("never", "Never"), ("detect", "When needed"), ("always", "Always")])),
+            Field::GatewayHost => ("Gateway host", "", Rule::Host),
+            Field::GatewayLogin => (
+                "Gateway sign-in",
+                "connection",
+                Choice(&[("connection", "Same as the connection"), ("separate", "Separate username and password")]),
+            ),
+            Field::GatewayUsername => ("Gateway username", "", Rule::Username),
+            Field::GatewayDomain => ("Gateway domain", "", Text(256)),
+            Field::GatewayPassword => ("Gateway password", PASSWORD_ASK, PASSWORD),
+            Field::LoadBalanceInfo => ("Load balance info", "", Text(500)),
+            Field::StartProgram => ("Start program", "", Text(500)),
+            Field::StartFolder => ("Start folder", "", Text(500)),
+            Field::IdleTimeout => ("Disconnect when idle (minutes)", "0", Rule::Minutes),
+            Field::SshOptions => ("SSH options", "", Rule::SshOptions),
+            Field::OpeningCommand => ("Opening command", "", Command(1000)),
+            Field::Tunnel => ("Connect through", "", Rule::Tunnel),
+            Field::ToolBefore => ("Tool before connecting", "", Rule::ToolName),
+            Field::ToolAfter => ("Tool after disconnecting", "", Rule::ToolName),
+            Field::ToolMain => ("Open with tool", "", Rule::ToolName),
         }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        self.spec().0
+    }
+
+    pub(crate) fn app_default(self) -> &'static str {
+        self.spec().1
+    }
+
+    /// Whether the value can make something run or open a way into a network, so
+    /// that an imported one stays off until the user has looked at it.
+    pub(crate) fn can_run_code(self) -> bool {
+        matches!(self, Field::SshOptions | Field::OpeningCommand | Field::ToolBefore | Field::ToolAfter | Field::ToolMain)
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FieldChoice {
+    pub value: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FieldInfo {
+    pub title: String,
+    pub default_value: String,
+    /// The values to offer. Empty for free text.
+    pub choices: Vec<FieldChoice>,
+    /// See [`Item::needs_review`].
+    pub reviewed_after_import: bool,
+}
+
+#[uniffi::export]
+pub fn field_info(field: Field) -> FieldInfo {
+    let (title, default, rule) = field.spec();
+    let choices = match rule {
+        Rule::Choice(c) => c,
+        Rule::Resolution => RESOLUTIONS,
+        _ => &[],
+    };
+    FieldInfo {
+        title: title.into(),
+        default_value: default.into(),
+        choices: choices.iter().map(|(value, title)| FieldChoice { value: (*value).into(), title: (*title).into() }).collect(),
+        reviewed_after_import: field.can_run_code(),
+    }
+}
+
+/// The basic settings, for the properties panel and the editor.
 #[uniffi::export]
 pub fn fields_for(kind: ItemKind) -> Vec<Field> {
     match kind {
         ItemKind::Ssh => vec![Field::Username, Field::Password],
-        ItemKind::Rdp | ItemKind::Folder => Field::ALL.to_vec(),
+        ItemKind::Rdp | ItemKind::Folder => {
+            vec![Field::Username, Field::Domain, Field::Password, Field::Clipboard, Field::Resolution]
+        }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SettingGroup {
+    pub title: String,
+    pub fields: Vec<Field>,
+}
+
+/// Every setting that applies to this kind of item, for a settings page.
+#[uniffi::export]
+pub fn setting_groups(kind: ItemKind) -> Vec<SettingGroup> {
+    use Field::*;
+    let (rdp, ssh) = (kind != ItemKind::Ssh, kind != ItemKind::Rdp);
+    let sign_in: &[Field] = if rdp { &[Username, Domain, Password] } else { &[Username, Password] };
+    let groups: [(bool, &str, &[Field]); 10] = [
+        (true, "Sign-in", sign_in),
+        (rdp, "Display", &[Resolution, ColorDepth]),
+        (rdp, "Performance", &[NetworkType, Wallpaper, Themes, FontSmoothing, DesktopComposition, WindowDrag, MenuAnimations, BitmapCache]),
+        (rdp, "Sharing", &[Clipboard, Sound, SoundQuality, Microphone, Drives, Printers, SmartCards, KeyCombinations]),
+        (rdp, "Session", &[Console, CredentialProtection, LoadBalanceInfo, StartProgram, StartFolder, IdleTimeout]),
+        (rdp, "Gateway", &[GatewayUsage, GatewayHost, GatewayLogin, GatewayUsername, GatewayDomain, GatewayPassword]),
+        (ssh, "SSH", &[SshOptions, OpeningCommand]),
+        (true, "Tunnel", &[Tunnel]),
+        (true, "External tools", &[ToolBefore, ToolAfter, ToolMain]),
+        (true, "Appearance", &[TabColor, Tags, UserField]),
+    ];
+    let shown = groups.into_iter().filter(|(applies, ..)| *applies);
+    shown.map(|(_, title, fields)| SettingGroup { title: title.into(), fields: fields.to_vec() }).collect()
+}
+
+pub(crate) fn all_fields(kind: ItemKind) -> Vec<Field> {
+    setting_groups(kind).into_iter().flat_map(|g| g.fields).collect()
+}
+
+/// The name of the Keychain entry for one of an item's passwords, or `None` if
+/// the field isn't a password. Ids have no dots, so the names can't collide.
+#[uniffi::export]
+pub fn password_key(id: &str, field: Field) -> Option<String> {
+    match field {
+        Field::Password => Some(id.into()),
+        Field::GatewayPassword => Some(format!("{id}.gateway")),
+        _ => None,
+    }
+}
+
+/// The pictures an item can have. `None` on an item means the usual one for its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Icon {
+    Server,
+    Database,
+    Web,
+    Mail,
+    Files,
+    Directory,
+    Firewall,
+    Router,
+    Switch,
+    Wifi,
+    Cloud,
+    VirtualMachine,
+    Workstation,
+    Terminal,
+    Build,
+    Backup,
+    Log,
+    Printer,
+    Phone,
+    Finance,
+    Security,
+    Production,
+    Staging,
+    Test,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
@@ -73,6 +345,22 @@ pub struct Item {
     /// Security settings belong to one connection and are never inherited.
     pub nla_required: bool,
     pub min_tls: MinTls,
+    /// The user's own text, which may have several lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub icon: Option<Icon>,
+    /// For Wake-on-LAN, as "aa:bb:cc:dd:ee:ff", or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub mac_address: String,
+    /// This item was imported with settings that can run something. They stay off,
+    /// also for everything that inherits them, until `Store::mark_reviewed`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub needs_review: bool,
 }
 
 /// Keeps the file stable, so backups and diffs only show real changes.
@@ -114,8 +402,25 @@ pub(crate) fn resolve(items: &[Item], id: &str, field: Field) -> Resolved {
     Resolved { value: field.app_default().into(), source_id: None }
 }
 
-pub(crate) fn resolve_from(items: &[Item], parent: Option<&str>, field: Field) -> String {
-    parent.map_or_else(|| field.app_default().into(), |p| resolve(items, p, field).value)
+/// A setting from an import that stays off until the user has reviewed it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PendingSetting {
+    pub field: Field,
+    pub value: String,
+    /// The item to review: this one or a folder it inherits from.
+    pub source_id: String,
+}
+
+pub(crate) fn pending(items: &[Item], id: &str) -> Vec<PendingSetting> {
+    let Some(kind) = find(items, id).map(|i| i.kind) else { return Vec::new() };
+    let risky = all_fields(kind).into_iter().filter(|f| f.can_run_code());
+    risky
+        .filter_map(|field| {
+            let Resolved { value, source_id } = resolve(items, id, field);
+            let source_id = source_id.filter(|s| !value.is_empty() && find(items, s).is_some_and(|i| i.needs_review))?;
+            Some(PendingSetting { field, value, source_id })
+        })
+        .collect()
 }
 
 /// The item and everything below it.

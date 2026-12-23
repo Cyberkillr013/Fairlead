@@ -17,6 +17,10 @@ pub fn item(kind: ItemKind, name: &str, parent: Option<&str>) -> Item {
         favorite: false,
         nla_required: true,
         min_tls: MinTls::Tls12,
+        notes: String::new(),
+        icon: None,
+        mac_address: String::new(),
+        needs_review: false,
     }
 }
 

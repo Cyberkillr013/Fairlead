@@ -11,6 +11,7 @@ mod import;
 mod model;
 mod mrcrypt;
 mod quick;
+mod sshopts;
 mod store;
 mod validate;
 
@@ -19,6 +20,7 @@ pub use hostkeys::*;
 pub use import::*;
 pub use model::*;
 pub use quick::*;
+pub use sshopts::*;
 pub use store::*;
 
 uniffi::setup_scaffolding!();
