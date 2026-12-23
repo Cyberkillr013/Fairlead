@@ -13,6 +13,10 @@
 
 ## Links
 
+- [Features](https://cyberkillr013.github.io/Fairlead/features.html)
+- [Security](https://cyberkillr013.github.io/Fairlead/security.html)
+- [Switching from mRemoteNG](https://cyberkillr013.github.io/Fairlead/mremoteng.html)
+- [Questions and known limits](https://cyberkillr013.github.io/Fairlead/help.html)
 - [Download](https://github.com/Cyberkillr013/Fairlead/releases/latest)
 - [README: features, installation, security, known limits](https://github.com/Cyberkillr013/Fairlead/blob/main/README.md)
 - [Security policy](https://github.com/Cyberkillr013/Fairlead/blob/main/SECURITY.md)

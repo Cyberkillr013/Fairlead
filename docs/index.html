@@ -3,74 +3,46 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fairlead: RDP and SSH connection manager for Mac, with mRemoteNG import</title>
-<meta name="description" content="Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.">
+<title>Fairlead: RDP and SSH connection manager for Mac</title>
+<meta name="description" content="Free, open source remote connection manager for macOS. RDP and SSH in one window, with folders, tabs, Keychain passwords and mRemoteNG import.">
 <link rel="canonical" href="https://cyberkillr013.github.io/Fairlead/">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" type="image/png" href="images/icon.png">
 <link rel="alternate" type="text/plain" href="llms.txt" title="Summary for AI assistants">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Fairlead">
 <meta property="og:title" content="Fairlead: RDP and SSH connection manager for Mac">
-<meta property="og:description" content="Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.">
+<meta property="og:description" content="Free, open source remote connection manager for macOS. RDP and SSH in one window, with folders, tabs, Keychain passwords and mRemoteNG import.">
 <meta property="og:url" content="https://cyberkillr013.github.io/Fairlead/">
 <meta property="og:image" content="https://cyberkillr013.github.io/Fairlead/images/main-dark.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="color-scheme" content="light dark">
-<script type="application/ld+json">[{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fairlead", "description": "Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.", "url": "https://cyberkillr013.github.io/Fairlead/", "downloadUrl": "https://github.com/Cyberkillr013/Fairlead/releases/latest", "softwareVersion": "0.1.0", "datePublished": "2026-12-23", "operatingSystem": "macOS 26 or later", "processorRequirements": "Apple silicon", "applicationCategory": "UtilitiesApplication", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "screenshot": "https://cyberkillr013.github.io/Fairlead/images/main-dark.png", "sameAs": ["https://github.com/Cyberkillr013/Fairlead"]}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is there an mRemoteNG for Mac?", "acceptedAnswer": {"@type": "Answer", "text": "mRemoteNG itself runs only on Windows. Fairlead is a separate Mac app that works in a similar way and can import mRemoteNG's connection file."}}, {"@type": "Question", "name": "Can I bring my mRemoteNG connections to a Mac?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Open your confCons.xml with the import button. Folders, inheritance and saved passwords come along. RDP and SSH connections work; other kinds are not supported."}}, {"@type": "Question", "name": "Is Fairlead free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. It is open source under the MIT licence, without limits on folders or connections, and without an account."}}, {"@type": "Question", "name": "Where are my passwords?", "acceptedAnswer": {"@type": "Answer", "text": "Only in the macOS Keychain, which macOS encrypts. They are never in Fairlead's own files or backups."}}, {"@type": "Question", "name": "Which protocols does it support?", "acceptedAnswer": {"@type": "Answer", "text": "RDP and SSH, also through SSH jump servers. VNC, SFTP, Telnet and RD Gateway are not supported."}}, {"@type": "Question", "name": "Which Macs does it run on?", "acceptedAnswer": {"@type": "Answer", "text": "Macs with Apple silicon (M1 or later) and macOS 26 or later."}}, {"@type": "Question", "name": "Why does macOS block the first start?", "acceptedAnswer": {"@type": "Answer", "text": "Fairlead is not notarised by Apple. If you trust the download, try to open it once, then click Open Anyway in System Settings > Privacy & Security."}}]}]</script>
-<style>
-:root { --bg:#f4f7f8; --text:#14232a; --soft:#4d626b; --line:#d3dde1; --accent:#0b6b74; --on:#fff }
-@media (prefers-color-scheme: dark) { :root { --bg:#0f171b; --text:#e8f0f2; --soft:#a3b5bc; --line:#26353c; --accent:#6fd0d8; --on:#08262a } }
-* { box-sizing:border-box }
-body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 -apple-system, system-ui, "Segoe UI", sans-serif }
-main, footer { max-width:1000px; margin:0 auto; padding:0 24px }
-header { padding:72px 0 40px; max-width:700px }
-h1 { font-size:clamp(2rem, 5vw, 3.1rem); line-height:1.12; letter-spacing:-.02em; margin:0 0 18px; text-wrap:balance }
-h2 { font-size:1.5rem; line-height:1.25; margin:64px 0 16px }
-p { margin:0 0 16px; max-width:68ch }
-.lead { font-size:1.18rem; color:var(--soft) }
-a { color:var(--accent) }
-.get { display:flex; flex-wrap:wrap; gap:12px 22px; align-items:center; margin-top:28px }
-.button { background:var(--accent); color:var(--on); text-decoration:none; font-weight:600; padding:12px 22px; border-radius:10px }
-a:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
-.need { color:var(--soft); font-size:.95rem; margin-top:16px }
-img { display:block; width:100%; height:auto; border-radius:12px; border:1px solid var(--line) }
-ul { padding-left:1.2em; max-width:68ch } li { margin:8px 0 }
-dl { margin:0; max-width:72ch } dt { font-weight:650; padding-top:18px; border-top:1px solid var(--line) } dd { margin:4px 0 18px; color:var(--soft) }
-footer { color:var(--soft); font-size:.95rem; padding-top:32px; padding-bottom:56px }
-</style>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fairlead", "description": "Free, open source remote connection manager for macOS. RDP and SSH in one window, with folders, tabs, Keychain passwords and mRemoteNG import.", "url": "https://cyberkillr013.github.io/Fairlead/", "downloadUrl": "https://github.com/Cyberkillr013/Fairlead/releases/download/v0.1.0/Fairlead-0.1.0.dmg", "softwareVersion": "0.1.0", "datePublished": "2026-12-23", "operatingSystem": "macOS 26 or later", "processorRequirements": "Apple silicon", "applicationCategory": "UtilitiesApplication", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "screenshot": "https://cyberkillr013.github.io/Fairlead/images/main-dark.png", "sameAs": ["https://github.com/Cyberkillr013/Fairlead"]}</script>
 </head>
 <body>
+<svg class="wall" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--sky1)"></stop><stop offset=".62" style="stop-color:var(--sky2)"></stop></linearGradient></defs><rect width="1600" height="1000" fill="url(#sky)"></rect><circle cx="1190" cy="430" r="74" style="fill:var(--sun)"></circle><path d="M0 560C220 430 380 470 560 540S900 430 1120 500s330-60 480-10v510H0z" style="fill:var(--h1)"></path><path d="M0 660c190-90 400-60 620 0s420-90 620-50 260 30 360-10v400H0z" style="fill:var(--h2)"></path><path d="M0 760c260-60 480 30 760 10s520-70 840-20v250H0z" style="fill:var(--h3)"></path><path d="M0 860c300-40 520 24 820 8s500-40 780-6v138H0z" style="fill:var(--sea)"></path></svg>
+<div class="win"><aside class="side"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+<nav class="tree" aria-label="Contents"><a href="./" class="on" aria-current="page"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="16" height="10.5" rx="1.8"></rect><path d="M7 17h6M10 14v3"></path></svg>Overview</a><a href="features.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6.2V15a1.8 1.8 0 0 0 1.8 1.8h12.4A1.8 1.8 0 0 0 18 15V7.6a1.8 1.8 0 0 0-1.8-1.8H10L8.2 3.7H3.8A1.8 1.8 0 0 0 2 5.5z"></path></svg>Features</a><a href="security.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2l6.5 2.4v5c0 4-2.700 7-6.500 8.600C6.200 16.400 3.500 13.400 3.500 9.400v-5z"></path></svg>Security</a><a href="mremoteng.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h13l-3.500-3.500M17 13H4l3.500 3.500"></path></svg>From mRemoteNG</a><a href="download.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.800 9l4.200 4.200L14.200 9M3.500 17h13"></path></svg>Download</a><a href="help.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.800"></circle><path d="M7.700 7.800a2.300 2.300 0 1 1 3.300 2.100c-.7.4-1 .8-1 1.600M10 14.200v.1"></path></svg>Help</a></nav>
+<div class="props"><b>Fairlead</b><dl><dt>Version</dt><dd>0.1.0</dd><dt>Price</dt><dd>Free</dd><dt>Licence</dt><dd>MIT</dd><dt>Needs</dt><dd>macOS 26, M1 or later</dd></dl></div></aside>
+<div class="body"><header class="bar"><nav class="tabs" aria-label="Pages"><a href="./" class="on" aria-current="page"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="16" height="10.5" rx="1.8"></rect><path d="M7 17h6M10 14v3"></path></svg>Overview</a><a href="features.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6.2V15a1.8 1.8 0 0 0 1.8 1.8h12.4A1.8 1.8 0 0 0 18 15V7.6a1.8 1.8 0 0 0-1.8-1.8H10L8.2 3.7H3.8A1.8 1.8 0 0 0 2 5.5z"></path></svg>Features</a><a href="security.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2l6.5 2.4v5c0 4-2.700 7-6.500 8.600C6.200 16.400 3.500 13.400 3.500 9.400v-5z"></path></svg>Security</a><a href="mremoteng.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h13l-3.500-3.500M17 13H4l3.500 3.500"></path></svg>From mRemoteNG</a><a href="download.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.800 9l4.200 4.200L14.200 9M3.500 17h13"></path></svg>Download</a><a href="help.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.800"></circle><path d="M7.700 7.800a2.300 2.300 0 1 1 3.300 2.100c-.7.4-1 .8-1 1.600M10 14.200v.1"></path></svg>Help</a></nav><a class="btn" href="download.html">Download</a></header>
 <main>
-<header>
-<h1>Your RDP and SSH servers in one Mac window</h1>
-<p class="lead">Fairlead is a free, open source connection manager for macOS, made for people who used mRemoteNG on Windows and moved to a Mac. It imports your mRemoteNG file, folders and passwords included.</p>
-<div class="get"><a class="button" href="https://github.com/Cyberkillr013/Fairlead/releases/latest">Download for Mac</a><a href="https://github.com/Cyberkillr013/Fairlead">Source code on GitHub</a></div>
-<p class="need">Needs Apple silicon and macOS 26 or later. This is a first release: RDP is not yet widely tested against real Windows servers.</p>
-</header>
-<img src="images/main-dark.png" width="1600" height="900" alt="Fairlead in dark mode: a tree of folders and servers on the left, session tabs and a sign-in box on the right">
-<h2>What it does</h2>
-<ul>
-<li>RDP and SSH sessions in tabs, or side by side</li>
-<li>As many folders and connections as you like, with settings inherited from the folder</li>
-<li>The remote desktop follows the window while you resize it</li>
-<li>Drop files and folders onto a remote desktop to copy them there</li>
-<li>A dropped session says why and reconnects by itself for up to a minute</li>
-<li>Connections through SSH jump servers, also for RDP</li>
-<li>Automatic backups of your connection list, without passwords</li>
-</ul>
-<h2>Moving from mRemoteNG</h2>
-<p>Copy your <code>confCons.xml</code> to the Mac, choose import in Fairlead and open the file. You see what it found before anything changes. If the file has a master password, you need it.</p>
-<h2>How it treats your passwords</h2>
-<p>Passwords are kept only in the macOS Keychain. Fairlead shows an unknown server's fingerprint before it signs in, and blocks the connection if a known server suddenly shows another certificate or key. There is no telemetry and no account.</p>
-<h2>Questions</h2>
-<dl>
-<dt>Is there an mRemoteNG for Mac?</dt><dd>mRemoteNG itself runs only on Windows. Fairlead is a separate Mac app that works in a similar way and can import mRemoteNG's connection file.</dd>
-<dt>Can I bring my mRemoteNG connections to a Mac?</dt><dd>Yes. Open your confCons.xml with the import button. Folders, inheritance and saved passwords come along. RDP and SSH connections work; other kinds are not supported.</dd>
-<dt>Is Fairlead free?</dt><dd>Yes. It is open source under the MIT licence, without limits on folders or connections, and without an account.</dd>
-<dt>Where are my passwords?</dt><dd>Only in the macOS Keychain, which macOS encrypts. They are never in Fairlead's own files or backups.</dd>
-<dt>Which protocols does it support?</dt><dd>RDP and SSH, also through SSH jump servers. VNC, SFTP, Telnet and RD Gateway are not supported.</dd>
-<dt>Which Macs does it run on?</dt><dd>Macs with Apple silicon (M1 or later) and macOS 26 or later.</dd>
-<dt>Why does macOS block the first start?</dt><dd>Fairlead is not notarised by Apple. If you trust the download, try to open it once, then click Open Anyway in System Settings &gt; Privacy &amp; Security.</dd>
-</dl>
-</main>
-<footer><p>MIT licence. Swift interface, Rust core, RDP by FreeRDP. Not affiliated with mRemoteNG, FreeRDP or Microsoft. <a href="https://github.com/Cyberkillr013/Fairlead/issues">Report a problem</a></p></footer>
+<section class="pane"><div class="two"><div>
+<h1>All your servers in one Mac window</h1>
+<p class="lead">Fairlead is a free, open source connection manager for remote desktops (RDP) and SSH. It's made for people who used mRemoteNG on Windows and moved to a Mac.</p>
+<div class="go"><a class="btn" href="download.html"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.800 9l4.200 4.200L14.200 9M3.500 17h13"></path></svg>Download for Mac</a><a class="btn calm" href="https://github.com/Cyberkillr013/Fairlead">Source on GitHub</a></div>
+<p class="note">Needs Apple silicon and macOS 26. This is a first release: RDP isn't widely tested against real Windows servers yet.</p>
+</div><div><div class="desk " role="img" aria-label="A remote desktop with two windows, in a Fairlead tab"><div class="w" style="left:7%;top:10%;width:46%;height:56%"><i style="width:62%"></i><i style="width:78%"></i><i style="width:50%"></i><i style="width:70%"></i></div><div class="w" style="left:43%;top:25%;width:48%;height:55%"><i style="width:44%"></i><i style="width:80%"></i><i style="width:66%"></i></div><div class="task"><i></i><i></i><i></i><i></i></div></div><div class="stat">Connected, encrypted, certificate trusted</div></div></div></section>
+<section class="pane"><div class="two"><div><div class="desk blur" role="img" aria-label="The last screen of a remote desktop, blurred, with a card: Disconnected, trying again for 47 seconds"><div class="w" style="left:7%;top:10%;width:46%;height:56%"><i style="width:62%"></i><i style="width:78%"></i><i style="width:50%"></i><i style="width:70%"></i></div><div class="w" style="left:43%;top:25%;width:48%;height:55%"><i style="width:44%"></i><i style="width:80%"></i><i style="width:66%"></i></div><div class="task"><i></i><i></i><i></i><i></i></div><div class="card"><b>Disconnected</b>The connection was lost.<br><strong>Trying again for 47 seconds</strong><div class="pills"><span>Stop</span><span>Try Now</span></div></div></div></div><div><h2>A dropped connection comes back by itself</h2>
+<p>Your last screen stays, blurred, with the reason on top. Fairlead keeps trying for a minute and shows how long is left. You can change that time or stop it.</p></div></div></section>
+<section class="pane"><div class="two"><div><h2>Bring your mRemoteNG file</h2>
+<p>Open <code>confCons.xml</code> and see what it holds before anything changes. Folders, inheritance and saved passwords come along.</p>
+<p><a href="mremoteng.html">How to switch from mRemoteNG</a></p></div><div><div class="sheet"><b class="t">Import from mRemoteNG</b><div class="row"><span>Production / dc01</span><span><span class="ok">Ready</span></span></div><div class="row"><span>Production / web-01</span><span><span class="ok">Ready</span></span></div><div class="row"><span>Lab / legacy-hmi</span><span><span class="warn">NLA was off, now required</span></span></div><div class="row"><span>Lab / switch-3</span><span>Telnet isn't supported yet</span></div></div></div></div></section>
+<section class="pane"><h2>Built like a Mac app</h2><div class="cols">
+<div><h3>Resizes with the window</h3><p>Drag the corner and the remote desktop follows while you drag.</p></div>
+<div><h3>Drop files on the desktop</h3><p>Drag a file or folder from Finder onto a remote desktop to copy it there.</p></div>
+<div><h3>Folders pass on settings</h3><p>Set a username once on a folder. Every connection in it takes it over, unless it has its own.</p></div>
+<div><h3>Passwords in the Keychain</h3><p>Never in a file, a backup or a log. <a href="security.html">More about security</a></p></div>
+</div></section></main>
+<footer class="foot"><p>Open source under the MIT licence.</p><p>Not affiliated with mRemoteNG, FreeRDP or Microsoft.</p><p><a href="https://github.com/Cyberkillr013/Fairlead">GitHub</a></p></footer></div></div>
+<script>{const t=document.querySelector('.tabs'),o=t.querySelector('.on');t.scrollLeft=o.offsetLeft-t.offsetLeft-(t.clientWidth-o.offsetWidth)/2}</script>
 </body>
 </html>
