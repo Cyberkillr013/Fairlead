@@ -206,12 +206,15 @@ final class AppModel {
         options.sharesPrinters = settings[.printers] == "on"
         options.sharesSmartCards = settings[.smartCards] == "on"
         let session = RDPSession(
-            id: id, name: item.name, options: options, certificates: certificates, maxReconnects: Setting.rdpReconnectAttempts.value,
+            id: id, name: item.name, options: options, certificates: certificates, reconnectSeconds: Setting.reconnectSeconds.value,
             guide: route.isEmpty ? nil : TunnelGuide(SSHTunnel(through: route, to: item.host, port: item.port, keys: try hostKeys.get(), helper: SSHSession.helper), to: item.name),
             resolution: settings[.resolution] ?? "fit", idleMinutes: Int(settings[.idleTimeout] ?? "") ?? 0,
             savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
-            savePassword: isSaved ? { [library] password in
-                if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
+            savePassword: isSaved ? { [library] username, password in
+                guard var now = library[id], Self.isUnchanged(item, in: library) else { return }
+                // The password belongs to the name it was typed with, or the next sign-in would use the wrong pair.
+                if username != settings[.username] ?? "" { now.own[.username] = username }
+                try library.save(now, password: .set(password))
             } : nil)
         session.onTrust = { [weak self] in self?.trustChanges += 1 }
         session.screen.view.sendsKeyCombinations = settings[.keyCombinations] == "on"
@@ -234,7 +237,7 @@ final class AppModel {
         let options = addingTimeout(Setting.connectionTimeout.value, to: try sshOptionArguments(text: settings[.sshOptions] ?? ""))
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
-            options: options, openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel,
+            options: options, openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel, reconnectSeconds: Setting.reconnectSeconds.value,
             savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
             savePassword: isSaved ? { [library] password in
                 if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }

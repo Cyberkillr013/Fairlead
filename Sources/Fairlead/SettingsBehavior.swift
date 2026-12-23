@@ -4,7 +4,7 @@ import FairleadKit
 /// What a session is doing, whatever its protocol. The log, the tools and
 /// "confirm" all go by it.
 enum SessionStage: Equatable {
-    case connecting, unknownKey(HostKey), changedKey(HostKey), connected, ended(lost: Bool)
+    case connecting, unknownKey(HostKey), changedKey(HostKey), connected, reconnecting, ended(lost: Bool)
     case unknownCertificate(ActivityEvent.Fingerprint), changedCertificate(ActivityEvent.Fingerprint)
 }
 
@@ -20,11 +20,11 @@ extension AppModel {
     var sessionStages: [String: SessionState] {
         ssh.mapValues { session in
             let stage: SessionStage = switch session.phase {
-            case .connecting: .connecting
+            case .connecting: session.plan == nil ? .connecting : .reconnecting
             case .unknownKey(let key): .unknownKey(key)
             case .changedKey(_, let presented): .changedKey(presented)
             case .connected: .connected
-            case .ended(let title, _): .ended(lost: title == "Connection lost")
+            case .ended(let title, _): .ended(lost: title == "Disconnected")
             }
             return SessionState(session: ObjectIdentifier(session), stage: stage, trustedOnce: session.trustedOnce)
         }
@@ -33,8 +33,9 @@ extension AppModel {
             case .needsPassword, .connecting: .connecting
             case .unknownCertificate(let c): .unknownCertificate(.init(c.fingerprint))
             case .changedCertificate(_, let presented): .changedCertificate(.init(presented.fingerprint))
-            case .connected, .reconnecting: .connected // the session goes on, so its tools do too
-            case .ended(let title, _): .ended(lost: title == "Connection lost")
+            case .connected: .connected
+            case .reconnecting: .reconnecting
+            case .ended(let title, _): .ended(lost: title == "Disconnected")
             }
             return SessionState(session: ObjectIdentifier(session), stage: stage, trustedOnce: session.trustedOnce)
         }) { a, _ in a }
@@ -159,6 +160,7 @@ extension AppModel {
         }
         switch new.stage {
         case .unknownCertificate: break
+        case .reconnecting: if old?.stage == .connected { log.add(.disconnected(place, lost: true)) }
         case .changedCertificate(let print): log.add(.certificateChanged(place, print))
         case .connecting:
             if case .ended = old?.stage, let item = library[id], let settings = try? library.effective(for: id), !ToolNames(settings).isEmpty {
@@ -173,7 +175,7 @@ extension AppModel {
             case .connected: log.add(.disconnected(place, lost: lost))
             case .unknownKey: log.add(.hostKeyDeclined(place))
             case .unknownCertificate: log.add(.certificateDeclined(place))
-            case .changedKey, .changedCertificate: break
+            case .changedKey, .changedCertificate, .reconnecting: break
             default: log.add(.connectionFailed(place))
             }
             tools.finish(id)

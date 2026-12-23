@@ -61,8 +61,8 @@ public enum Setting {
     public static let defaultPasswordSaved = SettingKey<Bool>("defaultPasswordSaved", false)
     /// Seconds to wait for a server to answer, for SSH and RDP.
     public static let connectionTimeout = SettingKey<Int>("connectionTimeout", 15, in: 5...120)
-    /// How often RDP tries again by itself after a connection is lost. 0 means never.
-    public static let rdpReconnectAttempts = SettingKey<Int>("rdpReconnectAttempts", 5, in: 0...20)
+    /// For how many seconds a dropped session tries to come back by itself. 0 means never.
+    public static let reconnectSeconds = SettingKey<Int>("reconnectSeconds", 60, in: 0...3600)
     // Terminal
     public static let terminalFontSize = SettingKey<Int>("terminalFontSize", 13, in: 9...32)
     public static let terminalScrollback = SettingKey<Int>("terminalScrollback", 10_000, in: 0...100_000)

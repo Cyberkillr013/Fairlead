@@ -25,19 +25,12 @@ struct RDPSessionView: View {
         case .needsPassword(let wrong): SignInPrompt(session: session, wrong: wrong).id(wrong)
         case .connecting, .unknownCertificate:
             dimmed { ProgressView("Connecting to \(session.options.host)…").controlSize(.large) }
-        case .reconnecting(let attempt, let total):
-            dimmed {
-                ProgressView().controlSize(.large)
-                Text("Connection lost. Reconnecting…").font(.title3.bold())
-                Text("Attempt \(attempt) of \(total). The certificate is checked again each time.")
-                Button("Stop Trying") { session.giveUp() }.controlSize(.large)
-            }
+        case .reconnecting(let plan):
+            LostConnection(picture: session.lastPicture, title: "Disconnected", reason: plan.reason, plan: plan,
+                           onReconnect: { session.tryAgain() }, onStop: { session.giveUp() })
         case .ended(let title, let detail):
-            dimmed {
-                Text(title).font(.title3.bold())
-                if !detail.isEmpty { Text(detail).multilineTextAlignment(.center).frame(maxWidth: 420) }
-                Button("Reconnect") { model.reconnect(session.id) }.controlSize(.large)
-            }
+            LostConnection(picture: session.lastPicture, title: title, reason: detail,
+                           onReconnect: { model.reconnect(session.id) }, onStop: { model.closeSession(session.id) })
         case .connected, .changedCertificate: EmptyView()
         }
     }
@@ -74,7 +67,7 @@ struct RDPSessionView: View {
         case .connecting: ("ellipsis.circle", "Connecting", calm)
         case .unknownCertificate: ("questionmark.circle", "Waiting for you to check the certificate", warn)
         case .changedCertificate: ("xmark.shield.fill", "Blocked: the certificate has changed", warn)
-        case .reconnecting: ("arrow.clockwise", "Not connected", calm)
+        case .reconnecting: ("arrow.clockwise", "Disconnected, trying again", warn)
         case .ended(let title, _): ("bolt.slash", title, calm)
         }
     }

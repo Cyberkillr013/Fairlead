@@ -99,8 +99,8 @@ private let secret = "Fake-Default-Passw0rd"
         #expect(Setting.confirmQuit.value(in: f.store) == .connected)
         f.store.set(99_999, forKey: Setting.connectionTimeout.name)
         #expect(Setting.connectionTimeout.value(in: f.store) == 120)
-        f.store.set(-4, forKey: Setting.rdpReconnectAttempts.name)
-        #expect(Setting.rdpReconnectAttempts.value(in: f.store) == 0)
+        f.store.set(-4, forKey: Setting.reconnectSeconds.name)
+        #expect(Setting.reconnectSeconds.value(in: f.store) == 0)
     }
 
     @Test func timeoutGivesWayToTheUsersOwn() {

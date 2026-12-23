@@ -39,7 +39,7 @@ final class TunnelGuide: HostKeyAsker {
     private(set) var question: SSHSession.Question?
     /// The socket that leads to the server, or why there is none.
     @ObservationIgnored var onOpen: (String) -> Void = { _ in }
-    @ObservationIgnored var onEnd: (_ title: String, _ detail: String) -> Void = { _, _ in }
+    @ObservationIgnored var onEnd: (_ title: String, _ detail: String, _ canRetry: Bool) -> Void = { _, _, _ in }
     private let tunnel: SSHTunnel, destination: String
 
     init(_ tunnel: SSHTunnel, to destination: String) {
@@ -65,7 +65,9 @@ final class TunnelGuide: HostKeyAsker {
                 if let text { tunnel.reply(text, save: save) } else { tunnel.close() }
             }
         case .open(.socket(let path)): onOpen(path)
-        case .failed(let title, let detail): onEnd(title, detail)
+        case .failed(let title, let detail):
+            // Trying a refused password again and again could lock the account.
+            onEnd(title, detail, !detail.contains("Permission denied") && !detail.contains("authentication failures"))
         }
     }
 
@@ -75,7 +77,7 @@ final class TunnelGuide: HostKeyAsker {
         let blocked = if case .changed = keyState { true } else { false }
         keyState = nil
         tunnel.close()
-        onEnd(blocked ? "Blocked" : "Not connected", blocked ? "The host key of \(server.name) has changed." : "You didn't trust the host key of \(server.name).")
+        onEnd(blocked ? "Blocked" : "Not connected", blocked ? "The host key of \(server.name) has changed." : "You didn't trust the host key of \(server.name).", false)
     }
 
     func reply(_ text: String, save: Bool) {
@@ -87,6 +89,6 @@ final class TunnelGuide: HostKeyAsker {
     func cancelQuestion() {
         question = nil
         tunnel.close()
-        onEnd("Not connected", "You cancelled signing in to \(server.name).")
+        onEnd("Not connected", "You cancelled signing in to \(server.name).", false)
     }
 }

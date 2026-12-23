@@ -43,9 +43,14 @@ public struct ExternalTool: Codable, Equatable, Identifiable, Sendable {
 
     /// `sh -c "ping {name}"` would let a connection's name run commands.
     static func isShell(_ path: String) -> Bool {
-        let shells: Set = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "env"]
+        // Also programs that take code as an argument, with or without a version ("python3.13").
+        let shells: Set = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "env", "xargs", "osascript", "python", "pythonw", "perl", "ruby", "node", "php",
+                           "tclsh", "expect", "awk", "gawk", "swift", "lua", "pwsh", "busybox"]
         let url = URL(filePath: path)
-        return [url, url.resolvingSymlinksInPath()].contains { shells.contains($0.lastPathComponent.lowercased()) }
+        return [url, url.resolvingSymlinksInPath()].contains {
+            let name = $0.lastPathComponent.lowercased()
+            return shells.contains(name) || shells.contains(String(name.prefix { !$0.isNumber }).trimmingCharacters(in: CharacterSet(charactersIn: "-.")))
+        }
     }
 
     fileprivate static func hasControl(_ text: String) -> Bool {
@@ -66,7 +71,10 @@ public struct ExternalTool: Codable, Equatable, Identifiable, Sendable {
         guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, access(url.path, X_OK) == 0 else {
             throw ToolError("\(name) can't run: there is no program at \(program). Choose it again in Settings, Tools.")
         }
-        guard info.st_mode & S_IWOTH == 0 else { throw ToolError("\(name) can't run: any user of this Mac could change its program.") }
+        // The group "staff" is every normal user of this Mac.
+        guard info.st_mode & S_IWOTH == 0, info.st_mode & S_IWGRP == 0 || info.st_gid != 20 else {
+            throw ToolError("\(name) can't run: any user of this Mac could change its program.")
+        }
         return url
     }
 }

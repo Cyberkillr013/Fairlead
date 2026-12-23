@@ -11,7 +11,7 @@ final class RDPSession: Identifiable {
         case unknownCertificate(CertificateDetails)
         case changedCertificate(approved: CertificateDetails, presented: CertificateDetails)
         case connected
-        case reconnecting(attempt: Int, of: Int)
+        case reconnecting(RetryPlan)
         case ended(title: String, detail: String)
     }
 
@@ -19,14 +19,22 @@ final class RDPSession: Identifiable {
     var options: RDPOptions
     var onTrust: () -> Void = {}
     let screen = RDPScreen()
-    private(set) var phase = Phase.connecting
+    private(set) var phase = Phase.connecting {
+        didSet { if case .ended = phase { password = nil; passwordToSave = nil } }
+    }
     private(set) var trustedOnce = false
     private(set) var hasException: Bool
 
     private let certificates: Result<CertificateStore, any Error>
     private let savedPassword: () throws -> String?
-    private let savePassword: ((String) throws -> Void)?
-    private let maxReconnects: Int
+    private let savePassword: ((_ username: String, _ password: String) throws -> Void)?
+    /// The last picture of a session that dropped, small and only in memory.
+    private(set) var lastPicture: NSImage?
+    private let reconnectSeconds: Int
+    private var wasConnected = false
+    /// Waits for the next try. There is never more than one.
+    private var retry: Task<Void, Never>?
+    private var giveUpTask: Task<Void, Never>?
     /// The SSH connections on the way, if any.
     let guide: TunnelGuide?
     private let idleMinutes: Int
@@ -38,26 +46,34 @@ final class RDPSession: Identifiable {
     private var certificateAnswer: CheckedContinuation<Bool, Never>?
     /// The certificate accepted for this session only.
     private var acceptedOnce: Data?
-    private var reconnects = 0
     /// Goes up with every connection, so late events from an earlier one are ignored.
     private var attempt = 0
 
-    init(id: String, name: String, options: RDPOptions, certificates: Result<CertificateStore, any Error>, maxReconnects: Int = 5,
+    init(id: String, name: String, options: RDPOptions, certificates: Result<CertificateStore, any Error>, reconnectSeconds: Int = 60,
          guide: TunnelGuide? = nil, resolution: String = "fit", idleMinutes: Int = 0,
-         savedPassword: @escaping () throws -> String?, savePassword: ((String) throws -> Void)?) {
+         savedPassword: @escaping () throws -> String?, savePassword: ((_ username: String, _ password: String) throws -> Void)?) {
         self.id = id; self.name = name; self.options = options; self.certificates = certificates
-        self.maxReconnects = maxReconnects; self.savedPassword = savedPassword; self.savePassword = savePassword
+        self.reconnectSeconds = reconnectSeconds; self.savedPassword = savedPassword; self.savePassword = savePassword
         self.guide = guide; self.idleMinutes = idleMinutes
         hasException = options.allowWithoutNLA || options.allowTLS10
         screen.setResolution(resolution)
         screen.view.sharesClipboard = options.sharesClipboard
         guide?.onOpen = { [weak self] socket in
-            self?.options.socket = socket
-            self?.begin()
+            guard let self else { return }
+            self.options.socket = socket
+            if isReconnecting, let password { connect(password) } else { begin() }
         }
-        guide?.onEnd = { [weak self] title, detail in
-            self?.stop()
-            self?.phase = .ended(title: title, detail: detail)
+        guide?.onEnd = { [weak self] title, detail, canRetry in
+            guard let self else { return }
+            self.options.socket = nil
+            if canRetry, wasConnected, phase == .connected || isReconnecting {
+                keepPicture()
+                dropConnection()
+                lost(detail)
+            } else {
+                stop()
+                phase = .ended(title: title, detail: detail)
+            }
         }
         screen.onResize = { [weak self] in self?.connection?.requestSize(width: $0.width, height: $0.height, scalePercent: $0.scale) }
     }
@@ -67,7 +83,8 @@ final class RDPSession: Identifiable {
     func start() {
         stop()
         acceptedOnce = nil
-        reconnects = 0
+        lastPicture = nil
+        wasConnected = false
         trustedOnce = false
         if let guide {
             phase = .connecting
@@ -83,7 +100,6 @@ final class RDPSession: Identifiable {
     func signIn(username: String, password: String, save: Bool) {
         options.username = username
         passwordToSave = save ? password : nil
-        reconnects = 0
         connect(password)
     }
 
@@ -103,6 +119,11 @@ final class RDPSession: Identifiable {
         let size = screen.wantedSize
         options.width = size.width; options.height = size.height; options.scalePercent = size.scale
         options.keyboardLayout = KeyboardLayout.current
+        var options = options
+        if case .reconnecting(let plan) = phase {
+            // One slow try must not use up the whole minute.
+            options.timeoutSeconds = UInt32(min(Int(options.timeoutSeconds), max(3, plan.remaining()), 10))
+        }
 
         @Sendable func onMain(_ body: @escaping @MainActor (RDPSession) -> Void) {
             Task { @MainActor [weak self] in if let self, current == self.attempt { body(self) } }
@@ -159,6 +180,16 @@ final class RDPSession: Identifiable {
 
     func trust(remember: Bool) {
         guard case .unknownCertificate = phase, let question = pending, let answer = certificateAnswer else { return }
+        // Another tab may have settled this meanwhile. "Once" is no way around a changed certificate.
+        let approved: ApprovedCertificate?
+        do { approved = try certificates.get().lookup(host: options.host, port: options.port) } catch {
+            phase = .ended(title: "Not connected", detail: userMessage(error))
+            return refuseCertificate()
+        }
+        if let approved, let shown = parseCertificate(der: question.der), approved.sha256 != shown.sha256 {
+            phase = .changedCertificate(approved: CertificateDetails(approved), presented: CertificateDetails(shown))
+            return refuseCertificate()
+        }
         certificateAnswer = nil
         pending = nil
         do {
@@ -195,11 +226,13 @@ final class RDPSession: Identifiable {
 
     private func connected() {
         phase = .connected
-        reconnects = 0
+        wasConnected = true
+        lastPicture = nil
+        endRetry()
         screen.view.connectionReady()
-        if let passwordToSave { try? savePassword?(passwordToSave) }
+        if let passwordToSave { try? savePassword?(options.username, passwordToSave) }
         passwordToSave = nil
-        screen.focus()
+        screen.focusIfFree()
         watchIdle()
     }
 
@@ -222,6 +255,7 @@ final class RDPSession: Identifiable {
     // MARK: Ending
 
     private func closed(_ problem: RDPProblem) {
+        if phase == .connected { keepPicture() }
         dropConnection()
         switch phase {
         case .ended, .changedCertificate, .needsPassword: return // already explained
@@ -232,35 +266,69 @@ final class RDPSession: Identifiable {
         }
         switch problem.kind {
         case .signIn:
+            // Never tried again by itself: a wrong password could lock the account.
+            endRetry()
             passwordToSave = nil
             password = nil
             phase = .needsPassword(wrong: true)
-        case .lost where phase == .connected || isReconnecting: scheduleReconnect(problem.message)
-        case .other where isReconnecting: scheduleReconnect(problem.message)
-        case .endedByServer: phase = .ended(title: "Session ended", detail: problem.message)
-        default: phase = .ended(title: "Couldn't connect", detail: problem.message)
+        case .endedByServer:
+            // Someone signed out, or took over the session. Coming back would fight them.
+            finish("Disconnected", problem.message)
+        case .lost where phase == .connected: lost(problem.message)
+        case _ where isReconnecting: lost(problem.message)
+        case .certificateRefused, .cancelled, .lost, .other: finish("Couldn't connect", problem.message)
         }
     }
 
     private var isReconnecting: Bool { if case .reconnecting = phase { true } else { false } }
 
-    private func scheduleReconnect(_ message: String) {
-        guard reconnects < maxReconnects, let password else {
-            phase = .ended(title: "Connection lost", detail: message)
-            return
+    private func finish(_ title: String, _ detail: String) {
+        endRetry()
+        phase = .ended(title: title, detail: detail)
+    }
+
+    /// The session dropped, or a try to bring it back failed.
+    private func lost(_ reason: String) {
+        idleTask?.cancel()
+        var plan: RetryPlan
+        if case .reconnecting(let current) = phase { plan = current } else {
+            guard password != nil, let new = RetryPlan(reason: reason, seconds: reconnectSeconds) else { return finish("Disconnected", reason) }
+            plan = new
+            giveUpTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(plan.deadline.timeIntervalSinceNow))
+                if !Task.isCancelled { self?.giveUp() }
+            }
         }
-        reconnects += 1
-        phase = .reconnecting(attempt: reconnects, of: maxReconnects)
-        let current = attempt, wait = [1, 2, 4, 8, 15][min(reconnects - 1, 4)]
-        Task {
-            try? await Task.sleep(for: .seconds(wait))
-            if current == attempt, isReconnecting { connect(password) }
+        guard retry == nil else { return }
+        guard let wait = plan.next() else { return giveUp() }
+        phase = .reconnecting(plan)
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            if !Task.isCancelled { self?.tryAgain() }
         }
     }
+
+    /// Now, instead of waiting for the next try.
+    func tryAgain() {
+        retry?.cancel()
+        retry = nil
+        guard isReconnecting, let password else { return }
+        if let guide, options.socket == nil { guide.open() } else { connect(password) }
+    }
+
+    private func endRetry() {
+        retry?.cancel()
+        retry = nil
+        giveUpTask?.cancel()
+        giveUpTask = nil
+    }
+
+    private func keepPicture() { lastPicture = screen.view.snapshot() ?? lastPicture }
 
     func stop() {
         attempt += 1
         idleTask?.cancel()
+        endRetry()
         guide?.close()
         options.socket = nil
         refuseCertificate()
@@ -269,9 +337,11 @@ final class RDPSession: Identifiable {
         passwordToSave = nil
     }
 
+    /// Stops trying, or stops signing in.
     func giveUp() {
+        let reason = if case .reconnecting(let plan) = phase { plan.reason } else { "" }
         stop()
-        phase = .ended(title: "Disconnected", detail: "")
+        phase = .ended(title: "Disconnected", detail: reason)
     }
 
     private func dropConnection() {

@@ -69,7 +69,23 @@ final class TerminalHost {
     }
     #endif
 
+    /// What the terminal shows now, small: it is only shown blurred.
+    func snapshot() -> NSImage? {
+        guard let layer = view.layer, view.bounds.width > 10, view.bounds.height > 10 else { return nil }
+        let scale = min(1, 480 / view.bounds.width), width = Int(view.bounds.width * scale), height = Int(view.bounds.height * scale)
+        guard width > 0, height > 0, let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        layer.render(in: context)
+        // Drawing the text clears what is under it, so the background goes in last, behind.
+        context.setBlendMode(.destinationOver)
+        context.setFillColor(view.nativeBackgroundColor.cgColor)
+        context.fill(view.bounds)
+        return context.makeImage().flatMap(blurredPicture)
+    }
+
     func focus() { view.window?.makeFirstResponder(view) }
+    func focusIfFree() { view.window?.takeFocusIfFree(for: view) }
 
     fileprivate var size: winsize {
         let size = view.terminalDimensions
@@ -143,6 +159,6 @@ struct TerminalContainer: NSViewRepresentable {
         host.view.frame = box.bounds
         host.view.autoresizingMask = [.width, .height]
         box.addSubview(host.view)
-        DispatchQueue.main.async { host.focus() }
+        DispatchQueue.main.async { host.focusIfFree() }
     }
 }

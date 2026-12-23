@@ -44,7 +44,9 @@ final class RDPScreen {
 
     func detach() { view.connection = nil }
     func refresh() { view.draw() }
-    func focus() { view.window?.makeFirstResponder(view) }
+    /// Never takes the keyboard away from anything: a session that comes back by itself
+    /// must not catch what the user is typing somewhere else.
+    func focusIfFree() { view.window?.takeFocusIfFree(for: view) }
 
     func show(_ cursor: RDPCursor) {
         view.remoteCursor = switch cursor {
@@ -120,6 +122,8 @@ final class RDPView: NSView {
         guard let device, let queue, let picture = connection?.picture, window != nil else { return }
         var changed = false
         picture.takeChanges { size, area, start, stride in
+            // A server chooses the size, and too large a texture would end the whole app.
+            guard (1...8192).contains(size.width), (1...8192).contains(size.height) else { return }
             if texture?.width != size.width || texture?.height != size.height {
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.width, height: size.height, mipmapped: false)
                 texture = device.makeTexture(descriptor: d)
@@ -169,7 +173,10 @@ final class RDPView: NSView {
 
     private func press(_ event: NSEvent, _ button: RDPConnection.Button, _ down: Bool) {
         lastInput = .now
-        if down { window?.makeFirstResponder(self) }
+        if down {
+            window?.makeFirstResponder(self)
+            offerClipboard()
+        }
         if let p = place(event) { connection?.button(button, down: down, p.x, p.y) }
     }
     private func other(_ event: NSEvent) -> RDPConnection.Button { event.buttonNumber == 3 ? .back : event.buttonNumber == 4 ? .forward : .middle }
@@ -205,7 +212,6 @@ final class RDPView: NSView {
     private static let control: UInt16 = 0x1D
 
     override func becomeFirstResponder() -> Bool {
-        offerClipboard()
         connection?.focus(capsLock: NSEvent.modifierFlags.contains(.capsLock))
         return true
     }
@@ -236,6 +242,7 @@ final class RDPView: NSView {
             held.forEach { connection?.key($0, down: true) }
             return
         }
+        if !event.isARepeat { offerClipboard() }
         send(RDPConnection.scancode(forMacKey: event.keyCode), down: true, isRepeat: event.isARepeat)
     }
 
@@ -278,6 +285,23 @@ final class RDPView: NSView {
     @objc func redo(_ sender: Any?) { controlShortcut(kVK_ANSI_Y) }
     override func selectAll(_ sender: Any?) { controlShortcut(kVK_ANSI_A) }
 
+    /// The picture as it is now, small: it is only shown blurred.
+    func snapshot() -> NSImage? {
+        guard let texture, texture.width > 0, texture.height > 0 else { return nil }
+        let step = max(1, max(texture.width, texture.height) / 480), width = texture.width / step, height = texture.height / step
+        var row = [UInt32](repeating: 0, count: texture.width), small = [UInt32](repeating: 0, count: width * height)
+        guard width > 0, height > 0 else { return nil }
+        for y in 0..<height {
+            texture.getBytes(&row, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, y * step, texture.width, 1), mipmapLevel: 0)
+            for x in 0..<width { small[y * width + x] = row[x * step] }
+        }
+        guard let provider = CGDataProvider(data: small.withUnsafeBytes { Data($0) } as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        return blurredPicture(image)
+    }
+
     #if DEBUG
     var pictureSize: (width: Int, height: Int) { connection?.picture.size ?? (0, 0) }
 
@@ -310,7 +334,7 @@ final class RDPView: NSView {
     /// desktop, not whenever something is copied elsewhere.
     @objc func offerClipboard() {
         let board = NSPasteboard.general
-        guard sharesClipboard, let connection, board.changeCount != seenClipboard else { return }
+        guard sharesClipboard, isInUse, let connection, board.changeCount != seenClipboard else { return }
         seenClipboard = board.changeCount
         // Password managers mark what they copy. That is never passed on by itself.
         let secret = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"].map { NSPasteboard.PasteboardType($0) }
@@ -319,7 +343,7 @@ final class RDPView: NSView {
     }
 
     /// A new connection knows nothing of the clipboard yet.
-    func connectionReady() { seenClipboard = -1; if isInUse { offerClipboard() } }
+    func connectionReady() { seenClipboard = -1 }
 
     /// Only for the desktop the user is working in, so that others can't replace the clipboard.
     func receiveClipboard(_ text: String) {
@@ -346,7 +370,7 @@ struct RDPContainer: NSViewRepresentable {
         screen.view.frame = box.bounds
         screen.view.autoresizingMask = [.width, .height]
         box.addSubview(screen.view)
-        DispatchQueue.main.async { self.screen.focus() }
+        DispatchQueue.main.async { self.screen.focusIfFree() }
     }
 }
 
