@@ -177,7 +177,7 @@ def shell(page):
     return f'''{WALL}
 <div class="win"><aside class="side"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
 <nav class="tree" aria-label="Contents">{tree}</nav>
-<div class="props"><b>Fairlead</b><dl><dt>Version</dt><dd>{VERSION}</dd><dt>Price</dt><dd>Free</dd><dt>Licence</dt><dd>MIT</dd><dt>Needs</dt><dd>macOS 26, M1 or later</dd></dl></div></aside>
+<div class="props"><b><img src="images/icon.png" alt="" width="34" height="34">Fairlead</b><dl><dt>Version</dt><dd>{VERSION}</dd><dt>Price</dt><dd>Free</dd><dt>Licence</dt><dd>MIT</dd><dt>Needs</dt><dd>macOS 26, M1 or later</dd></dl></div></aside>
 <div class="body"><header class="bar"><nav class="tabs" aria-label="Pages">{tabs}</nav>{get}</header>
 <main>{BODY[page]}</main>
 <footer class="foot"><p>Open source under the MIT licence.</p><p>Not affiliated with mRemoteNG, FreeRDP or Microsoft.</p><p><a href="{REPO}">GitHub</a></p></footer></div></div>'''

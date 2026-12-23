@@ -13,7 +13,7 @@ a{color:var(--teal)}a:focus-visible{outline:3px solid var(--teal);outline-offset
 .tree a:hover{background:var(--field)}.tree .sub{padding-left:38px;font-weight:450}.tree .on{background:var(--on)}
 .tree svg{color:var(--soft);flex:none}
 .props{margin-top:auto;border-top:1px solid var(--line);padding:14px 10px 0;font-size:13px}
-.props b{font-size:14px}.props dl{display:grid;grid-template-columns:72px 1fr;gap:5px 8px;margin:10px 0 0;align-items:center}.props dt{color:var(--soft)}.props dd{margin:0;background:var(--field);border-radius:6px;padding:3px 9px}
+.props b{font-size:14px;display:flex;align-items:center;gap:6px;margin-left:-4px}.props dl{display:grid;grid-template-columns:72px 1fr;gap:5px 8px;margin:10px 0 0;align-items:center}.props dt{color:var(--soft)}.props dd{margin:0;background:var(--field);border-radius:6px;padding:3px 9px}
 .body{padding:14px 14px 14px 0}
 .bar{display:flex;align-items:center;gap:6px;padding:2px 4px 12px}
 .tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;flex:1}
