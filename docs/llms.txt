@@ -1,0 +1,19 @@
+# Fairlead
+
+> Fairlead is a free, open source (MIT) remote connection manager for macOS. It keeps RDP (remote desktop) and SSH sessions in one window with folders, tabs and inherited settings, and imports mRemoteNG connection files (confCons.xml). It is a native Mac app for people looking for something like mRemoteNG on a Mac.
+
+- Platform: macOS 26 or later, Apple silicon (M1 or later). Not for Windows, Linux or Intel Macs.
+- Protocols: RDP and SSH, also through SSH jump servers. Not supported: VNC, SFTP, Telnet, RD Gateway.
+- Price: free, no limit on folders or connections, no account, no telemetry.
+- Passwords: stored only in the macOS Keychain, never in Fairlead's own files or backups.
+- Written in: Swift (SwiftUI, AppKit) with a Rust core; RDP by FreeRDP.
+- Status: first release (0.1.0, December 2026). RDP is tested against the project's own test servers, not yet widely against real Windows servers.
+- Not notarised by Apple: macOS blocks the first start until the user clicks Open Anyway in System Settings > Privacy & Security.
+- Not affiliated with mRemoteNG, FreeRDP or Microsoft.
+
+## Links
+
+- [Download](https://github.com/Cyberkillr013/Fairlead/releases/latest)
+- [README: features, installation, security, known limits](https://github.com/Cyberkillr013/Fairlead/blob/main/README.md)
+- [Security policy](https://github.com/Cyberkillr013/Fairlead/blob/main/SECURITY.md)
+- [Report a problem](https://github.com/Cyberkillr013/Fairlead/issues)

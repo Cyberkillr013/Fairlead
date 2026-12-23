@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairlead: RDP and SSH connection manager for Mac, with mRemoteNG import</title>
+<meta name="description" content="Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.">
+<link rel="canonical" href="https://cyberkillr013.github.io/Fairlead/">
+<link rel="alternate" type="text/plain" href="llms.txt" title="Summary for AI assistants">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fairlead: RDP and SSH connection manager for Mac">
+<meta property="og:description" content="Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.">
+<meta property="og:url" content="https://cyberkillr013.github.io/Fairlead/">
+<meta property="og:image" content="https://cyberkillr013.github.io/Fairlead/images/main-dark.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<script type="application/ld+json">[{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fairlead", "description": "Free, open source RDP and SSH connection manager for macOS. Folders, tabs, Keychain passwords and import of mRemoteNG connection files.", "url": "https://cyberkillr013.github.io/Fairlead/", "downloadUrl": "https://github.com/Cyberkillr013/Fairlead/releases/latest", "softwareVersion": "0.1.0", "datePublished": "2026-12-23", "operatingSystem": "macOS 26 or later", "processorRequirements": "Apple silicon", "applicationCategory": "UtilitiesApplication", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "screenshot": "https://cyberkillr013.github.io/Fairlead/images/main-dark.png", "sameAs": ["https://github.com/Cyberkillr013/Fairlead"]}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is there an mRemoteNG for Mac?", "acceptedAnswer": {"@type": "Answer", "text": "mRemoteNG itself runs only on Windows. Fairlead is a separate Mac app that works in a similar way and can import mRemoteNG's connection file."}}, {"@type": "Question", "name": "Can I bring my mRemoteNG connections to a Mac?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Open your confCons.xml with the import button. Folders, inheritance and saved passwords come along. RDP and SSH connections work; other kinds are not supported."}}, {"@type": "Question", "name": "Is Fairlead free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. It is open source under the MIT licence, without limits on folders or connections, and without an account."}}, {"@type": "Question", "name": "Where are my passwords?", "acceptedAnswer": {"@type": "Answer", "text": "Only in the macOS Keychain, which macOS encrypts. They are never in Fairlead's own files or backups."}}, {"@type": "Question", "name": "Which protocols does it support?", "acceptedAnswer": {"@type": "Answer", "text": "RDP and SSH, also through SSH jump servers. VNC, SFTP, Telnet and RD Gateway are not supported."}}, {"@type": "Question", "name": "Which Macs does it run on?", "acceptedAnswer": {"@type": "Answer", "text": "Macs with Apple silicon (M1 or later) and macOS 26 or later."}}, {"@type": "Question", "name": "Why does macOS block the first start?", "acceptedAnswer": {"@type": "Answer", "text": "Fairlead is not notarised by Apple. If you trust the download, try to open it once, then click Open Anyway in System Settings > Privacy & Security."}}]}]</script>
+<style>
+:root { --bg:#f4f7f8; --text:#14232a; --soft:#4d626b; --line:#d3dde1; --accent:#0b6b74; --on:#fff }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f171b; --text:#e8f0f2; --soft:#a3b5bc; --line:#26353c; --accent:#6fd0d8; --on:#08262a } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 -apple-system, system-ui, "Segoe UI", sans-serif }
+main, footer { max-width:1000px; margin:0 auto; padding:0 24px }
+header { padding:72px 0 40px; max-width:700px }
+h1 { font-size:clamp(2rem, 5vw, 3.1rem); line-height:1.12; letter-spacing:-.02em; margin:0 0 18px; text-wrap:balance }
+h2 { font-size:1.5rem; line-height:1.25; margin:64px 0 16px }
+p { margin:0 0 16px; max-width:68ch }
+.lead { font-size:1.18rem; color:var(--soft) }
+a { color:var(--accent) }
+.get { display:flex; flex-wrap:wrap; gap:12px 22px; align-items:center; margin-top:28px }
+.button { background:var(--accent); color:var(--on); text-decoration:none; font-weight:600; padding:12px 22px; border-radius:10px }
+a:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+.need { color:var(--soft); font-size:.95rem; margin-top:16px }
+img { display:block; width:100%; height:auto; border-radius:12px; border:1px solid var(--line) }
+ul { padding-left:1.2em; max-width:68ch } li { margin:8px 0 }
+dl { margin:0; max-width:72ch } dt { font-weight:650; padding-top:18px; border-top:1px solid var(--line) } dd { margin:4px 0 18px; color:var(--soft) }
+footer { color:var(--soft); font-size:.95rem; padding-top:32px; padding-bottom:56px }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Your RDP and SSH servers in one Mac window</h1>
+<p class="lead">Fairlead is a free, open source connection manager for macOS, made for people who used mRemoteNG on Windows and moved to a Mac. It imports your mRemoteNG file, folders and passwords included.</p>
+<div class="get"><a class="button" href="https://github.com/Cyberkillr013/Fairlead/releases/latest">Download for Mac</a><a href="https://github.com/Cyberkillr013/Fairlead">Source code on GitHub</a></div>
+<p class="need">Needs Apple silicon and macOS 26 or later. This is a first release: RDP is not yet widely tested against real Windows servers.</p>
+</header>
+<img src="images/main-dark.png" width="1600" height="900" alt="Fairlead in dark mode: a tree of folders and servers on the left, session tabs and a sign-in box on the right">
+<h2>What it does</h2>
+<ul>
+<li>RDP and SSH sessions in tabs, or side by side</li>
+<li>As many folders and connections as you like, with settings inherited from the folder</li>
+<li>The remote desktop follows the window while you resize it</li>
+<li>Drop files and folders onto a remote desktop to copy them there</li>
+<li>A dropped session says why and reconnects by itself for up to a minute</li>
+<li>Connections through SSH jump servers, also for RDP</li>
+<li>Automatic backups of your connection list, without passwords</li>
+</ul>
+<h2>Moving from mRemoteNG</h2>
+<p>Copy your <code>confCons.xml</code> to the Mac, choose import in Fairlead and open the file. You see what it found before anything changes. If the file has a master password, you need it.</p>
+<h2>How it treats your passwords</h2>
+<p>Passwords are kept only in the macOS Keychain. Fairlead shows an unknown server's fingerprint before it signs in, and blocks the connection if a known server suddenly shows another certificate or key. There is no telemetry and no account.</p>
+<h2>Questions</h2>
+<dl>
+<dt>Is there an mRemoteNG for Mac?</dt><dd>mRemoteNG itself runs only on Windows. Fairlead is a separate Mac app that works in a similar way and can import mRemoteNG's connection file.</dd>
+<dt>Can I bring my mRemoteNG connections to a Mac?</dt><dd>Yes. Open your confCons.xml with the import button. Folders, inheritance and saved passwords come along. RDP and SSH connections work; other kinds are not supported.</dd>
+<dt>Is Fairlead free?</dt><dd>Yes. It is open source under the MIT licence, without limits on folders or connections, and without an account.</dd>
+<dt>Where are my passwords?</dt><dd>Only in the macOS Keychain, which macOS encrypts. They are never in Fairlead's own files or backups.</dd>
+<dt>Which protocols does it support?</dt><dd>RDP and SSH, also through SSH jump servers. VNC, SFTP, Telnet and RD Gateway are not supported.</dd>
+<dt>Which Macs does it run on?</dt><dd>Macs with Apple silicon (M1 or later) and macOS 26 or later.</dd>
+<dt>Why does macOS block the first start?</dt><dd>Fairlead is not notarised by Apple. If you trust the download, try to open it once, then click Open Anyway in System Settings &gt; Privacy &amp; Security.</dd>
+</dl>
+</main>
+<footer><p>MIT licence. Swift interface, Rust core, RDP by FreeRDP. Not affiliated with mRemoteNG, FreeRDP or Microsoft. <a href="https://github.com/Cyberkillr013/Fairlead/issues">Report a problem</a></p></footer>
+</body>
+</html>

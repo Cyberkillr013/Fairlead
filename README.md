@@ -1,8 +1,11 @@
-# Fairlead
+# Fairlead: RDP and SSH connection manager for Mac
 
-Fairlead is a Mac app that keeps your remote desktop (RDP) and SSH connections in one window. It
-works much like mRemoteNG on Windows: a tree of folders and connections on the left, sessions in
-tabs on the right, and settings that connections take over from their folder.
+Fairlead is a free, open source remote connection manager for macOS. It keeps your remote desktop
+(RDP) and SSH connections in one window and is made for people who used mRemoteNG on Windows and
+moved to a Mac: a tree of folders and connections on the left, sessions in tabs on the right, and
+settings that connections take over from their folder. It imports your mRemoteNG `confCons.xml`.
+
+[Download for Mac](../../releases/latest) · [Website](https://cyberkillr013.github.io/Fairlead/)
 
 ![The main window in dark mode: a connection tree, two tabs and a sign-in box](docs/images/main-dark.png)
 
@@ -37,6 +40,23 @@ Fairlead is free and open source. It isn't affiliated with mRemoteNG, FreeRDP or
 
 All pictures show made-up data. They were drawn by the app itself without the see-through glass
 effect that macOS adds, so the app looks a little different on your screen.
+
+## Common questions
+
+**Is there an mRemoteNG for Mac?** mRemoteNG itself runs only on Windows. Fairlead is a separate Mac
+app that works in a similar way and can import mRemoteNG's connection file.
+
+**Can I bring my mRemoteNG connections to a Mac?** Yes. Choose the import button and open your
+`confCons.xml`. Folders, inheritance and saved passwords come along. RDP and SSH connections work;
+other kinds are not supported.
+
+**Is it free?** Yes, without limits on folders or connections, under the MIT licence.
+
+**Which protocols does it support?** RDP and SSH, also through SSH jump servers. No VNC, SFTP or
+Telnet.
+
+**What is it written in?** The interface is Swift (SwiftUI and AppKit), the core for connections,
+import and checks is Rust, and RDP uses FreeRDP.
 
 ## What you need
 
