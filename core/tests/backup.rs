@@ -132,7 +132,7 @@ fn damaged_backups_are_listed_but_never_restored() {
     let name = f.names()[0].clone();
     let before = f.store.items();
     let good = fs::read_to_string(f.backup_file(&name)).unwrap();
-    for bad in ["", "{", &good.replace("a.corp.example", "-oProxyCommand=id"), &good.replace("\"format\": 1", "\"format\": 9")] {
+    for bad in ["", "{", &good.replace("a.corp.example", "-oProxyCommand=id"), &good.replace("\"format\": 2", "\"format\": 9")] {
         fs::write(f.backup_file(&name), bad).unwrap();
         assert_eq!(f.store.backups().unwrap()[0].connections, None);
         assert!(f.store.preview_restore(name.clone()).is_err());
@@ -205,4 +205,33 @@ fn a_restored_password_is_no_longer_up_for_removal() {
         f.store.delete_backup(name).unwrap();
     }
     assert!(f.store.purgeable_passwords().unwrap().is_empty());
+}
+
+#[test]
+fn a_gateway_password_is_kept_and_removed_on_its_own() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    let key = password_key(&a, Field::GatewayPassword).unwrap();
+    f.set(&a, Field::Password, "saved").unwrap();
+    f.set(&a, Field::GatewayPassword, "saved").unwrap();
+    f.store.back_up_now().unwrap();
+    f.set(&a, Field::GatewayPassword, "ask").unwrap();
+    assert!(f.store.purgeable_passwords().unwrap().is_empty(), "the backup needs it");
+    for name in f.names() {
+        f.store.delete_backup(name).unwrap();
+    }
+    assert_eq!(f.reopen().unwrap().purgeable_passwords().unwrap(), std::slice::from_ref(&key), "but not the main one");
+    f.store.passwords_purged(vec![key]).unwrap();
+    assert!(f.store.purgeable_passwords().unwrap().is_empty());
+}
+
+#[test]
+fn a_backup_of_format_1_can_be_restored() {
+    let f = Fixture::new();
+    f.add(ItemKind::Rdp, "a", None);
+    f.store.back_up_now().unwrap();
+    let name = f.names()[0].clone();
+    fs::write(f.backup_file(&name), include_str!("format1.json")).unwrap();
+    f.store.restore(name).unwrap();
+    assert_eq!(f.store.items().iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Prod", "dc01", "web-01"]);
 }

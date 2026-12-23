@@ -5,16 +5,18 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node, ParsingOptions};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::model::{Field, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, resolve_from};
+use crate::model::{Field, Icon, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, TUNNEL_MISSING, all_fields, password_key};
 use crate::mrcrypt::{Engine_, MAX_ITERATIONS, Mode, Scheme, decrypt};
+use crate::sshopts::from_putty;
 use crate::store::{CoreError, Store};
-use crate::validate::{MAX_ITEMS, host_ok, username_ok};
+use crate::validate::{MAX_ITEMS, MAX_NOTES, host_ok, mac_address, tunnel_loops, tunnels, value_ok};
 
 /// What mRemoteNG uses when the user never set a master password.
 const DEFAULT_PASSWORD: &str = "mR3m";
@@ -219,13 +221,23 @@ impl ImportFile {
     }
 }
 
+struct Sealed {
+    item: usize,
+    field: Field,
+    text: String,
+}
+
 struct Plan<'p> {
     header: Header,
     password: &'p str,
     items: Vec<Item>,
     rows: Vec<ImportRow>,
-    /// Item index, row index and encrypted password.
-    sealed: Vec<(usize, Option<usize>, String)>,
+    sealed: Vec<Sealed>,
+    /// Item index, the name of the connection to go through, and whether the item
+    /// says so itself rather than its folder.
+    tunnels: Vec<(usize, String, bool)>,
+    /// The row of each connection, by item index.
+    row_of: HashMap<usize, usize>,
     left_out: BTreeSet<&'static str>,
 }
 
@@ -236,17 +248,36 @@ struct Around<'a, 'i> {
     path: String,
     /// The folders above, nearest last, for values Fairlead doesn't inherit itself.
     nodes: Vec<Node<'a, 'i>>,
+    /// The values children inherit from here.
+    values: Rc<HashMap<Field, String>>,
+    /// The name of the connection they go through.
+    tunnel: String,
+}
+
+impl Around<'_, '_> {
+    fn value(&self, field: Field) -> &str {
+        self.values.get(&field).map_or(field.app_default(), String::as_str)
+    }
 }
 
 impl<'p> Plan<'p> {
     fn new(header: Header, password: &'p str) -> Self {
-        Self { header, password, items: Vec::new(), rows: Vec::new(), sealed: Vec::new(), left_out: BTreeSet::new() }
+        Self {
+            header,
+            password,
+            items: Vec::new(),
+            rows: Vec::new(),
+            sealed: Vec::new(),
+            tunnels: Vec::new(),
+            row_of: HashMap::new(),
+            left_out: BTreeSet::new(),
+        }
     }
 
     fn run<'a, 'i>(mut self, root: Node<'a, 'i>) -> Result<ImportPlan, ImportError> {
         // A stack rather than recursion, so deep nesting can't crash the app.
         let mut todo: Vec<(Node<'a, 'i>, Around<'a, 'i>)> = Vec::new();
-        let top = Around { parent: None, path: String::new(), nodes: Vec::new() };
+        let top = Around { parent: None, path: String::new(), nodes: Vec::new(), values: Rc::default(), tunnel: String::new() };
         let nodes = |n: Node<'a, 'i>| n.children().filter(|c| c.is_element() && c.tag_name().name() == "Node").collect::<Vec<_>>();
         todo.extend(nodes(root).into_iter().rev().map(|n| (n, top.clone())));
         while let Some((node, around)) = todo.pop() {
@@ -256,14 +287,17 @@ impl<'p> Plan<'p> {
             if around.nodes.len() > MAX_DEPTH {
                 return Err(ImportError::Unsupported { message: "The folders in this file are nested too deeply.".into() });
             }
-            self.note_left_out(node);
             if node.attribute("Type").is_some_and(|t| t.eq_ignore_ascii_case("Container")) {
+                self.note_left_out(node, None);
                 let index = self.add(node, &around, ItemKind::Folder, String::new(), 3389, None);
                 let item = &self.items[index];
+                let mut values = (*around.values).clone();
+                values.extend(item.own.clone());
                 let path = if around.path.is_empty() { item.name.clone() } else { format!("{} › {}", around.path, item.name) };
+                let tunnel = self.effective(node, &around, "SSHTunnelConnectionName").unwrap_or_default().trim().to_owned();
                 let mut above = around.nodes.clone();
                 above.push(node);
-                let inside = Around { parent: Some(item.id.clone()), path, nodes: above };
+                let inside = Around { parent: Some(item.id.clone()), path, nodes: above, values: Rc::new(values), tunnel };
                 todo.extend(nodes(node).into_iter().rev().map(|n| (n, inside.clone())));
             } else {
                 self.connection(node, &around);
@@ -274,7 +308,11 @@ impl<'p> Plan<'p> {
 
     /// The value mRemoteNG would use, following its inheritance. Top-level items can't inherit there.
     fn effective<'a, 'i>(&self, node: Node<'a, 'i>, around: &Around<'a, 'i>, name: &str) -> Option<&'a str> {
-        let inherit = format!("Inherit{name}");
+        let inherit = match name {
+            "ConnectToConsole" => "InheritUseConsoleSession".into(),
+            "Descr" => "InheritDescription".into(),
+            _ => format!("Inherit{name}"),
+        };
         let mut at = node;
         for above in around.nodes.iter().rev() {
             if !flag(at, &inherit) {
@@ -295,6 +333,7 @@ impl<'p> Plan<'p> {
             skipped: false,
             notes: Vec::new(),
         };
+        self.note_left_out(node, Some(&protocol));
         let kind = match protocol.as_str() {
             "RDP" => ItemKind::Rdp,
             "SSH1" | "SSH2" => ItemKind::Ssh,
@@ -345,53 +384,92 @@ impl<'p> Plan<'p> {
         row: Option<usize>,
     ) -> usize {
         let inherits = |field: &str| !around.nodes.is_empty() && flag(node, &format!("Inherit{field}"));
-        let above = |field| resolve_from(&self.items, around.parent.as_deref(), field);
         let mut own = HashMap::new();
         let mut notes = Vec::new();
 
-        for (field, key) in [(Field::Username, "Username"), (Field::Domain, "Domain")] {
-            if inherits(key) || (kind == ItemKind::Ssh && field == Field::Domain) {
+        for field in all_fields(kind) {
+            if let Some(key) = sign_in_key(field) {
+                let mut value = node.attribute(key).unwrap_or_default().trim();
+                if inherits(key) {
+                    continue;
+                }
+                if !value_ok(field, value) {
+                    notes.push(format!("Its {} wasn't valid and is left out", lower_title(field)));
+                    value = "";
+                }
+                if !value.is_empty() || !around.value(field).is_empty() {
+                    own.insert(field, value.to_owned());
+                }
                 continue;
             }
-            let value = node.attribute(key).unwrap_or_default().trim();
-            if !username_ok(value) {
-                notes.push(format!("Its {} wasn't valid and is left out", key.to_lowercase()));
-            } else if !value.is_empty() || !above(field).is_empty() {
-                own.insert(field, value.to_owned());
+            let Some(mut value) = self.setting(field, &|name| self.effective(node, around, name), &mut notes) else { continue };
+            if !value_ok(field, &value) {
+                notes.push(format!("Its {} wasn't valid and is left out", lower_title(field)));
+                value = field.app_default().into();
+            }
+            if value != around.value(field) {
+                own.insert(field, value);
             }
         }
-        if kind != ItemKind::Ssh {
-            // Before 2.7 the clipboard was always shared.
-            let clipboard = if self.header.version < (2, 7) || flag(node, "RedirectClipboard") { "on" } else { "off" };
-            if !inherits("RedirectClipboard") && above(Field::Clipboard) != clipboard {
-                own.insert(Field::Clipboard, clipboard.into());
+
+        let index = self.items.len();
+        for (field, key) in PASSWORD_KEYS {
+            if kind == ItemKind::Ssh && field == Field::GatewayPassword {
+                continue;
             }
-            let resolution = node.attribute("Resolution").and_then(|r| r.strip_prefix("Res")).filter(|r| {
-                r.split_once('x').is_some_and(|(w, h)| {
-                    [w, h].iter().all(|n| n.parse().is_ok_and(|n: u32| (200..=8192).contains(&n)) && !n.starts_with('+'))
-                })
-            });
-            let resolution = resolution.unwrap_or("fit");
-            if !inherits("Resolution") && above(Field::Resolution) != resolution {
-                own.insert(Field::Resolution, resolution.into());
+            let sealed = node.attribute(key).unwrap_or_default();
+            let mut state = RowPassword::Inherited;
+            if !inherits(key) {
+                state = if sealed.is_empty() { RowPassword::None } else { RowPassword::Own };
+                if !sealed.is_empty() {
+                    self.sealed.push(Sealed { item: index, field, text: sealed.to_owned() });
+                } else if has_sealed_above(around, key) {
+                    own.insert(field, PASSWORD_ASK.into());
+                }
+            } else if !has_sealed_above(around, key) {
+                state = RowPassword::None;
+            }
+            if let Some(row) = row.filter(|_| field == Field::Password) {
+                self.rows[row].password = state;
             }
         }
-        let mut state = RowPassword::Inherited;
-        let sealed = node.attribute("Password").unwrap_or_default();
-        if !inherits("Password") {
-            let above = above(Field::Password);
-            state = if sealed.is_empty() { RowPassword::None } else { RowPassword::Own };
-            if !sealed.is_empty() {
-                self.sealed.push((self.items.len(), row, sealed.to_owned()));
-            } else if above == PASSWORD_SAVED || self.has_sealed_above(around) {
-                own.insert(Field::Password, PASSWORD_ASK.into());
-            }
-        } else if !self.has_sealed_above(around) {
-            state = RowPassword::None;
+
+        let tunnel = self.effective(node, around, "SSHTunnelConnectionName").unwrap_or_default().trim();
+        if !tunnel.is_empty() || !around.tunnel.is_empty() {
+            self.tunnels.push((index, tunnel.to_owned(), tunnel != around.tunnel));
         }
+
+        let text = self.effective(node, around, "Descr").unwrap_or_default().replace("\r\n", "\n");
+        let clean: String = text.trim().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        let user_notes: String = clean.chars().take(MAX_NOTES).collect();
+        if user_notes.len() < clean.len() {
+            notes.push("Its notes were too long and are shortened".into());
+        }
+        let mac = self.effective(node, around, "MacAddress").unwrap_or_default().trim();
+        let mac_address = if kind == ItemKind::Folder { None } else { mac_address(mac) };
+        if mac_address.is_none() && !mac.is_empty() && kind != ItemKind::Folder {
+            notes.push("Its MAC address wasn't valid and is left out".into());
+        }
+
         if let Some(row) = row {
-            self.rows[row].password = state;
+            let value = |field| own.get(&field).map_or(around.value(field), String::as_str);
+            let titles = |list: Vec<Field>| list.into_iter().map(lower_title).collect::<Vec<_>>().join(", ");
+            if kind == ItemKind::Rdp {
+                let shared: Vec<_> =
+                    [Field::Microphone, Field::Printers, Field::SmartCards].into_iter().filter(|f| value(*f) == "on").collect();
+                if !shared.is_empty() {
+                    notes.push(format!("Shares with the server: {}", titles(shared)));
+                }
+                if value(Field::GatewayUsage) != "never" && !value(Field::GatewayHost).is_empty() {
+                    notes.push(format!("Uses the gateway {}", value(Field::GatewayHost)));
+                }
+            }
+            let waiting: Vec<_> = all_fields(kind).into_iter().filter(|f| f.can_run_code() && !value(*f).is_empty()).collect();
+            if !waiting.is_empty() {
+                notes.push(format!("Off until you review it: {}", titles(waiting)));
+            }
             self.rows[row].notes.extend(notes);
+            self.row_of.insert(index, row);
         }
         self.items.push(Item {
             // Never the id from the file: it could point at an existing item's password.
@@ -401,43 +479,197 @@ impl<'p> Plan<'p> {
             name: name(node),
             host,
             port,
+            needs_review: own.iter().any(|(f, v)| f.can_run_code() && !v.is_empty()),
             own,
             favorite: kind != ItemKind::Folder && flag(node, "Favorite"),
             nla_required: true,
             min_tls: MinTls::Tls12,
+            notes: user_notes,
+            icon: self.effective(node, around, "Icon").and_then(icon),
+            mac_address: mac_address.unwrap_or_default(),
         });
-        self.items.len() - 1
+        index
     }
 
-    /// Whether the nearest folder that decides has a password.
-    fn has_sealed_above(&self, around: &Around) -> bool {
-        let mut depth = around.nodes.len();
-        while depth > 0 {
-            let folder = around.nodes[depth - 1];
-            if depth == 1 || !flag(folder, "InheritPassword") {
-                return !folder.attribute("Password").unwrap_or_default().is_empty();
+    /// Fairlead's value for a setting, or `None` if it is handled elsewhere. What
+    /// the file doesn't say gets Fairlead's default.
+    fn setting<'v>(&self, field: Field, get: &dyn Fn(&str) -> Option<&'v str>, notes: &mut Vec<String>) -> Option<String> {
+        let text = |name: &str| get(name).unwrap_or_default().trim();
+        let is_on = |name: &str| text(name).eq_ignore_ascii_case("true");
+        let on = |name: &str| Some(if is_on(name) { "on" } else { "off" });
+        // For what Fairlead shows by default: only an explicit answer counts.
+        let explicit = |name: &str, yes: &str| {
+            let v = text(name);
+            Some(if v.is_empty() || v.eq_ignore_ascii_case(yes) { "on" } else { "off" })
+        };
+        // mRemoteNG writes names, and reads numbers as well.
+        let one_of = |name: &str, list: &[(&str, &'static str)]| {
+            let v = text(name);
+            list.iter().find(|(names, _)| names.split('|').any(|n| n.eq_ignore_ascii_case(v))).map(|(_, value)| *value)
+        };
+        let value = match field {
+            // Before 2.7 the clipboard was always shared.
+            Field::Clipboard if self.header.version < (2, 7) => Some("on"),
+            Field::Clipboard => on("RedirectClipboard"),
+            Field::Resolution => match text("Resolution") {
+                "SmartSize" => Some("smart"),
+                "Fullscreen" => Some("fullscreen"),
+                other => other.strip_prefix("Res").filter(|r| value_ok(Field::Resolution, r)),
+            },
+            Field::TabColor => {
+                let color = text("TabColor");
+                let known = color_value(color);
+                if known.is_none() && !color.is_empty() {
+                    notes.push("Its tab color isn't known and is left out".into());
+                }
+                return Some(known.unwrap_or_default());
             }
-            depth -= 1;
-        }
-        false
+            Field::Tags => {
+                let tags: Vec<_> = text("EnvironmentTags").split([',', ';']).map(str::trim).filter(|t| !t.is_empty()).collect();
+                return Some(tags.join(", "));
+            }
+            Field::UserField => Some(text("UserField")),
+            Field::ColorDepth => one_of(
+                "Colors",
+                &[
+                    ("Colors256|8", "8"),
+                    ("Colors15Bit|15", "15"),
+                    ("Colors16Bit|16", "16"),
+                    ("Colors24Bit|24", "24"),
+                    ("Colors32Bit|32", "32"),
+                ],
+            ),
+            Field::Wallpaper => explicit("DisplayWallpaper", "true"),
+            Field::Themes => explicit("DisplayThemes", "true"),
+            Field::FontSmoothing => explicit("EnableFontSmoothing", "true"),
+            Field::DesktopComposition => explicit("EnableDesktopComposition", "true"),
+            Field::WindowDrag => explicit("DisableFullWindowDrag", "false"),
+            Field::MenuAnimations => explicit("DisableMenuAnimations", "false"),
+            Field::BitmapCache => explicit("CacheBitmaps", "true"),
+            Field::NetworkType => one_of(
+                "NetworkConnectionType",
+                &[
+                    ("Modem|1", "modem"),
+                    ("BroadbandLow|2", "broadband_low"),
+                    ("Satellite|3", "satellite"),
+                    ("BroadbandHigh|4", "broadband_high"),
+                    ("Wan|5", "wan"),
+                    ("Lan|6", "lan"),
+                    ("AutoDetect|7", "auto"),
+                ],
+            ),
+            Field::Sound => one_of(
+                "RedirectSound",
+                &[("BringToThisComputer|0", "local"), ("LeaveAtRemoteComputer|1", "remote"), ("DoNotPlay|2", "off")],
+            ),
+            Field::SoundQuality => one_of("SoundQuality", &[("Dynamic|0", "dynamic"), ("Medium|1", "medium"), ("High|2", "high")]),
+            Field::Microphone => on("RedirectAudioCapture"),
+            Field::Printers => on("RedirectPrinters"),
+            Field::SmartCards => on("RedirectSmartCards"),
+            Field::KeyCombinations => on("RedirectKeys"),
+            Field::Console => on("ConnectToConsole"),
+            Field::CredentialProtection if is_on("UseRestrictedAdmin") => Some("restricted_admin"),
+            Field::CredentialProtection if is_on("UseRCG") => Some("remote_guard"),
+            Field::GatewayUsage => one_of("RDGatewayUsageMethod", &[("Never|0", "never"), ("Always|1", "always"), ("Detect|2", "detect")]),
+            Field::GatewayHost => Some(text("RDGatewayHostname")),
+            Field::GatewayLogin => match text("RDGatewayUseConnectionCredentials") {
+                "" | "1" => None,
+                v if v.eq_ignore_ascii_case("Yes") => None,
+                _ => Some("separate"),
+            },
+            Field::LoadBalanceInfo => Some(text("LoadBalanceInfo")),
+            Field::StartProgram => Some(text("StartProgram")),
+            Field::StartFolder => Some(text("StartProgramWorkDir")),
+            Field::IdleTimeout => Some(text("RDPMinutesToIdleTimeout")).filter(|v| !v.is_empty()),
+            Field::SshOptions => {
+                let (options, left_out) = from_putty(text("SSHOptions"));
+                notes.extend(left_out);
+                return Some(options);
+            }
+            Field::OpeningCommand => Some(text("OpeningCommand")),
+            Field::ToolBefore => Some(text("PreExtApp")),
+            Field::ToolAfter => Some(text("PostExtApp")),
+            Field::ToolMain => Some(text("ExtApp")),
+            // Folders are never shared by an import.
+            Field::Drives | Field::CredentialProtection => None,
+            Field::Username | Field::Domain | Field::GatewayUsername | Field::GatewayDomain => return None,
+            Field::Password | Field::GatewayPassword | Field::Tunnel => return None,
+        };
+        Some(value.unwrap_or(field.app_default()).into())
     }
 
-    /// Settings Fairlead doesn't have yet. Commands are listed so nobody expects them to run.
-    fn note_left_out(&mut self, node: Node) {
-        for (key, what) in [
-            ("Descr", "notes"),
-            ("SSHOptions", "SSH options"),
-            ("OpeningCommand", "opening commands"),
-            ("PreExtApp", "external tools"),
-            ("PostExtApp", "external tools"),
-            ("ExtApp", "external tools"),
-            ("SSHTunnelConnectionName", "SSH tunnels"),
-            ("RDGatewayHostname", "RD Gateway settings"),
-            ("LoadBalanceInfo", "load balancing"),
-            ("MacAddress", "Wake-on-LAN addresses"),
-            ("EnvironmentTags", "tags"),
-        ] {
-            if node.attribute(key).is_some_and(|v| !v.trim().is_empty()) {
+    /// Replaces the names of tunnels with ids. One that can't work is marked as
+    /// missing, so the connection isn't opened without it by accident.
+    fn connect_tunnels(&mut self) {
+        let mut by_name: HashMap<&str, (String, usize)> = HashMap::new();
+        for i in self.items.iter().filter(|i| i.kind == ItemKind::Ssh) {
+            // Like mRemoteNG, the first one with that name.
+            by_name.entry(&i.name).or_insert_with(|| (i.id.clone(), 0)).1 += 1;
+        }
+        let mut found = Vec::new();
+        for (item, name, own) in &self.tunnels {
+            let (value, note) = match by_name.get(name.as_str()) {
+                _ if name.is_empty() => (String::new(), None),
+                Some((id, 1)) => (id.clone(), None),
+                Some((id, _)) => (id.clone(), Some("Several connections have the name of its tunnel, so it uses the first")),
+                None => (TUNNEL_MISSING.into(), Some("The SSH connection it tunnels through isn't in this file")),
+            };
+            found.push((*item, own.then_some(value), note));
+        }
+        for (item, value, note) in found {
+            if let Some(value) = value {
+                self.items[item].own.insert(Field::Tunnel, value);
+            }
+            if let (Some(row), Some(note)) = (self.row_of.get(&item), note) {
+                self.rows[*row].notes.push(note.into());
+            }
+        }
+        let mut routes = tunnels(&self.items);
+        for (index, item) in self.items.iter_mut().enumerate().filter(|(_, i)| i.kind != ItemKind::Folder) {
+            if tunnel_loops(&routes, &item.id) {
+                routes.remove(&item.id);
+                item.own.insert(Field::Tunnel, TUNNEL_MISSING.into());
+                if let Some(row) = self.row_of.get(&index) {
+                    self.rows[*row].notes.push("Its tunnel would lead back to itself and is left out".into());
+                }
+            }
+        }
+    }
+
+    /// Settings Fairlead doesn't have. A folder counts, because it passes its settings on.
+    fn note_left_out(&mut self, node: Node, protocol: Option<&str>) {
+        // The values that mean "not used", for each attribute.
+        const RDP: [(&str, &[&str], &str); 13] = [
+            ("RedirectDiskDrives", &["None", "false", "0"], "shared drives"),
+            ("RedirectPorts", &["false"], "shared serial ports"),
+            ("RedirectWebAuthn", &["false"], "shared security keys"),
+            ("AutomaticResize", &["true"], "turning off automatic resizing"),
+            ("DisableCursorShadow", &["false"], "pointer effects"),
+            ("DisableCursorBlinking", &["false"], "pointer effects"),
+            ("RDPAlertIdleTimeout", &["false"], "idle warnings"),
+            ("RDGatewayAccessToken", &[], "gateway access tokens"),
+            ("RDGatewayExternalCredentialProvider", &["None", "0"], "external password managers"),
+            ("RDGatewayUseConnectionCredentials", &["No", "Yes", "0", "1"], "other ways to sign in to a gateway"),
+            ("UseVmId", &["false"], "Hyper-V consoles"),
+            ("UseEnhancedMode", &["false"], "Hyper-V consoles"),
+            ("UseRedirectionServerName", &["false"], "redirection server names"),
+        ];
+        const ALL: [(&str, &[&str], &str); 4] = [
+            ("ExternalCredentialProvider", &["None", "0"], "external password managers"),
+            ("ExternalAddressProvider", &["None", "0"], "cloud address lookup"),
+            ("ConnectionFrameColor", &["None", "0"], "frame and tree colors"),
+            ("Color", &[], "frame and tree colors"),
+        ];
+        const SSH: [(&str, &[&str], &str); 1] = [("PuttySession", &["Default Settings"], "PuTTY sessions")];
+        let (rdp, ssh): (&[_], &[_]) = match protocol {
+            None => (&RDP, &[]),
+            Some("RDP") => (&RDP, &[]),
+            Some("SSH1" | "SSH2") => (&[], &SSH),
+            Some(_) => (&[], &[]),
+        };
+        for (key, unused, what) in ALL.iter().chain(rdp).chain(ssh) {
+            let value = node.attribute(*key).unwrap_or_default().trim();
+            if !value.is_empty() && !unused.iter().any(|u| u.eq_ignore_ascii_case(value)) {
                 self.left_out.insert(what);
             }
         }
@@ -446,19 +678,25 @@ impl<'p> Plan<'p> {
     fn finish(mut self) -> Result<ImportPlan, ImportError> {
         let secrets = decrypt_all(self.header.scheme, self.password, &self.sealed);
         let mut opened = Vec::new();
-        for ((item, row, _), secret) in self.sealed.iter().zip(secrets) {
-            match secret {
-                Some(s) if !s.is_empty() => opened.push((self.items[*item].id.clone(), s)),
+        for (Sealed { item, field, .. }, secret) in self.sealed.iter().zip(secrets) {
+            let row = self.row_of.get(item);
+            let item = &mut self.items[*item];
+            match (secret, password_key(&item.id, *field)) {
+                (Some(s), Some(key)) if !s.is_empty() => opened.push((key, s)),
                 _ => {
                     if let Some(row) = row {
-                        self.rows[*row].password = RowPassword::None;
-                        self.rows[*row].notes.push("Its password couldn't be read".into());
+                        let row = &mut self.rows[*row];
+                        if *field == Field::Password {
+                            row.password = RowPassword::None;
+                        }
+                        row.notes.push(format!("Its {} couldn't be read", lower_title(*field)));
                     }
                 }
             }
             // Until the Keychain has it. See `Store::passwords_saved`.
-            self.items[*item].own.insert(Field::Password, PASSWORD_ASK.into());
+            item.own.insert(*field, PASSWORD_ASK.into());
         }
+        self.connect_tunnels();
         crate::validate::tree(&self.items).map_err(|e| damaged(e.to_string()))?;
         Ok(ImportPlan {
             items: self.items,
@@ -467,6 +705,103 @@ impl<'p> Plan<'p> {
             left_out: self.left_out.into_iter().map(Into::into).collect(),
         })
     }
+}
+
+const PASSWORD_KEYS: [(Field, &str); 2] = [(Field::Password, "Password"), (Field::GatewayPassword, "RDGatewayPassword")];
+
+/// For the middle of a sentence. "SSH options" stays as it is.
+fn lower_title(field: Field) -> String {
+    let title = field.title();
+    if title.starts_with("SSH") { title.into() } else { title.to_lowercase() }
+}
+
+/// Names a connection keeps even when they match the folder's, as mRemoteNG does.
+fn sign_in_key(field: Field) -> Option<&'static str> {
+    match field {
+        Field::Username => Some("Username"),
+        Field::Domain => Some("Domain"),
+        Field::GatewayUsername => Some("RDGatewayUsername"),
+        Field::GatewayDomain => Some("RDGatewayDomain"),
+        _ => None,
+    }
+}
+
+/// Whether the nearest folder that decides has a password.
+fn has_sealed_above(around: &Around, key: &str) -> bool {
+    let inherit = format!("Inherit{key}");
+    let mut above = around.nodes.iter().enumerate().rev();
+    above
+        .find(|(depth, folder)| *depth == 0 || !flag(**folder, &inherit))
+        .is_some_and(|(_, f)| f.attribute(key).is_some_and(|p| !p.is_empty()))
+}
+
+/// "#RRGGBB", "#AARRGGBB" or a common color name, as "#rrggbb".
+fn color_value(text: &str) -> Option<String> {
+    let name = text.to_ascii_lowercase();
+    if let Some(hex) = name.strip_prefix('#').filter(|h| h.is_ascii()) {
+        let color = format!("#{}", if hex.len() == 8 { &hex[2..] } else { hex });
+        return Some(color).filter(|c| value_ok(Field::TabColor, c));
+    }
+    let hex = match name.as_str() {
+        "red" => "#ff0000",
+        "darkred" => "#8b0000",
+        "crimson" => "#dc143c",
+        "orange" => "#ffa500",
+        "darkorange" => "#ff8c00",
+        "gold" => "#ffd700",
+        "yellow" => "#ffff00",
+        "green" => "#008000",
+        "lime" => "#00ff00",
+        "darkgreen" => "#006400",
+        "lightgreen" => "#90ee90",
+        "teal" => "#008080",
+        "cyan" | "aqua" => "#00ffff",
+        "blue" => "#0000ff",
+        "lightblue" => "#add8e6",
+        "darkblue" => "#00008b",
+        "navy" => "#000080",
+        "purple" => "#800080",
+        "violet" => "#ee82ee",
+        "magenta" | "fuchsia" => "#ff00ff",
+        "pink" => "#ffc0cb",
+        "brown" => "#a52a2a",
+        "black" => "#000000",
+        "gray" => "#808080",
+        "silver" => "#c0c0c0",
+        "white" => "#ffffff",
+        _ => return None,
+    };
+    Some(hex.into())
+}
+
+/// The closest of Fairlead's icons. mRemoteNG's plain one and unknown ones get the usual icon.
+fn icon(name: &str) -> Option<Icon> {
+    Some(match name.trim() {
+        "File Server" => Icon::Files,
+        "Terminal Server" | "Infrastructure" => Icon::Server,
+        "Database" => Icon::Database,
+        "Web Server" | "SharePoint" => Icon::Web,
+        "Mail Server" => Icon::Mail,
+        "Domain Controller" => Icon::Directory,
+        "Firewall" => Icon::Firewall,
+        "Router" => Icon::Router,
+        "Switch" => Icon::Switch,
+        "WiFi" => Icon::Wifi,
+        "ESX" | "Virtual Machine" => Icon::VirtualMachine,
+        "Workstation" | "Windows" | "Remote Desktop" | "Apple" => Icon::Workstation,
+        "Console" | "Linux" | "PowerShell" | "PuTTY" | "SSH" | "Telnet" | "WSL" | "RaspberryPi" => Icon::Terminal,
+        "Build Server" => Icon::Build,
+        "Backup" => Icon::Backup,
+        "Log" => Icon::Log,
+        "Fax" => Icon::Printer,
+        "Tel" => Icon::Phone,
+        "Finance" => Icon::Finance,
+        "Admin" | "Anti Virus" => Icon::Security,
+        "Production" => Icon::Production,
+        "Staging" => Icon::Staging,
+        "Test Server" => Icon::Test,
+        _ => return None,
+    })
 }
 
 fn name(node: Node) -> String {
@@ -478,7 +813,7 @@ fn name(node: Node) -> String {
 }
 
 /// Each password has its own salt, so each needs a slow key derivation. Use every core.
-fn decrypt_all(scheme: Scheme, password: &str, sealed: &[(usize, Option<usize>, String)]) -> Vec<Option<Zeroizing<String>>> {
+fn decrypt_all(scheme: Scheme, password: &str, sealed: &[Sealed]) -> Vec<Option<Zeroizing<String>>> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(sealed.len().max(1));
     let next = AtomicUsize::new(0);
     let mut out: Vec<Option<Zeroizing<String>>> = (0..sealed.len()).map(|_| None).collect();
@@ -489,7 +824,7 @@ fn decrypt_all(scheme: Scheme, password: &str, sealed: &[(usize, Option<usize>, 
                     let mut done = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((.., text)) = sealed.get(i) else { return done };
+                        let Some(Sealed { text, .. }) = sealed.get(i) else { return done };
                         done.push((i, decrypt(scheme, text, password)));
                     }
                 })
@@ -525,14 +860,14 @@ impl ImportPlan {
         self.left_out.clone()
     }
 
-    /// Ids of the items that have a password to put in the Keychain.
+    /// The Keychain entries to make, named as by `password_key`.
     pub fn password_ids(&self) -> Vec<String> {
         self.secrets.iter().map(|(id, _)| id.clone()).collect()
     }
 
     /// One password, to go straight into the Keychain.
-    pub fn password(&self, id: String) -> Option<String> {
-        self.secrets.iter().find(|(i, _)| *i == id).map(|(_, s)| s.to_string())
+    pub fn password(&self, key: String) -> Option<String> {
+        self.secrets.iter().find(|(k, _)| *k == key).map(|(_, s)| s.to_string())
     }
 }
 
@@ -547,12 +882,16 @@ impl Store {
         })
     }
 
-    /// Call once the Keychain holds these passwords.
-    pub fn passwords_saved(&self, ids: Vec<String>) -> Result<(), CoreError> {
-        let ids: BTreeSet<String> = ids.into_iter().collect();
+    /// Call once the Keychain holds these entries, named as by `password_key`.
+    pub fn passwords_saved(&self, keys: Vec<String>) -> Result<(), CoreError> {
+        let keys: BTreeSet<String> = keys.into_iter().collect();
         self.commit(false, |state| {
-            for item in state.items.iter_mut().filter(|i| ids.contains(&i.id)) {
-                item.own.insert(Field::Password, PASSWORD_SAVED.into());
+            for item in &mut state.items {
+                for field in Field::PASSWORDS {
+                    if password_key(&item.id, field).is_some_and(|k| keys.contains(&k)) {
+                        item.own.insert(field, PASSWORD_SAVED.into());
+                    }
+                }
             }
             Ok(())
         })

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,10 +9,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::backup::{self, BackupPolicy};
-use crate::model::{self, Field, Item, ItemKind, PASSWORD_ASK, PASSWORD_SAVED, Resolved};
+use crate::model::{self, Field, Item, ItemKind, PASSWORD_ASK, PASSWORD_SAVED, PendingSetting, Resolved, TUNNEL_MISSING, password_key};
+use crate::sshopts::{format_ssh_options, parse_ssh_options};
 use crate::validate;
 
-const FORMAT: u32 = 1;
+/// 1: the first five settings. 2: all the others, notes, icons and Wake-on-LAN.
+/// Files of format 1 are read as they are and written as 2 at the next change.
+const FORMAT: u32 = 2;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -47,16 +50,16 @@ impl From<std::io::Error> for CoreError {
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
     pub items: Vec<Item>,
-    /// Ids that no longer use their Keychain password. The entry is removed
-    /// once no backup needs it either.
+    /// Keychain entries (see [`password_key`]) that no item uses any more. They are
+    /// removed once no backup needs them either.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired: BTreeSet<String>,
 }
 
 impl State {
     pub(crate) fn saved_passwords(&self) -> BTreeSet<String> {
-        let saved = |i: &&Item| i.own.get(&Field::Password).is_some_and(|p| p == PASSWORD_SAVED);
-        self.items.iter().filter(saved).map(|i| i.id.clone()).collect()
+        let saved = |i: &Item, f: Field| i.own.get(&f).is_some_and(|p| p == PASSWORD_SAVED).then(|| password_key(&i.id, f))?;
+        self.items.iter().flat_map(|i| Field::PASSWORDS.into_iter().filter_map(move |f| saved(i, f))).collect()
     }
 }
 
@@ -111,6 +114,33 @@ impl Store {
         self.read(|items| model::resolve(items, &id, field))
     }
 
+    /// Everything needed to open a connection, by field. Settings from an import
+    /// that nobody has reviewed yet are off here, so use this rather than
+    /// [`Store::resolve`] for anything that acts on a setting.
+    pub fn effective(&self, id: String) -> Result<HashMap<Field, String>, CoreError> {
+        self.read(|items| {
+            let kind = model::find(items, &id).ok_or(CoreError::NotFound)?.kind;
+            let mut values: HashMap<_, _> = model::all_fields(kind).into_iter().map(|f| (f, model::resolve(items, &id, f).value)).collect();
+            for off in model::pending(items, &id) {
+                values.insert(off.field, off.field.app_default().into());
+            }
+            Ok(values)
+        })
+    }
+
+    /// The settings that are off for this item until the user has reviewed them.
+    pub fn pending_review(&self, id: String) -> Vec<PendingSetting> {
+        self.read(|items| model::pending(items, &id))
+    }
+
+    /// The user has seen this item's imported settings and wants them on.
+    pub fn mark_reviewed(&self, id: String) -> Result<(), CoreError> {
+        self.edit(|items| {
+            items.iter_mut().find(|i| i.id == id).ok_or(CoreError::NotFound)?.needs_review = false;
+            Ok(())
+        })
+    }
+
     pub fn visible_ids(&self, query: String, favorites_only: bool) -> Vec<String> {
         self.read(|items| model::visible(items, &query, favorites_only))
     }
@@ -125,12 +155,14 @@ impl Store {
         })
     }
 
-    pub fn update(&self, item: Item) -> Result<(), CoreError> {
+    /// Doesn't change `needs_review`; only [`Store::mark_reviewed`] does.
+    pub fn update(&self, mut item: Item) -> Result<(), CoreError> {
         self.edit(|items| {
             let slot = items.iter_mut().find(|i| i.id == item.id).ok_or(CoreError::NotFound)?;
             if (slot.kind == ItemKind::Folder) != (item.kind == ItemKind::Folder) {
                 return Err(CoreError::invalid("A folder can't become a connection."));
             }
+            item.needs_review = slot.needs_review;
             *slot = clean(item);
             Ok(())
         })
@@ -154,7 +186,7 @@ impl Store {
         })
     }
 
-    /// Copies one connection. The copy asks for its password until one is saved for it.
+    /// Copies one connection. The copy asks for its passwords until they are saved for it.
     pub fn duplicate(&self, id: String) -> Result<String, CoreError> {
         self.edit(|items| {
             let at = items.iter().position(|i| i.id == id).ok_or(CoreError::NotFound)?;
@@ -165,8 +197,8 @@ impl Store {
             copy.id = Uuid::new_v4().to_string();
             copy.name = format!("{} copy", copy.name.chars().take(190).collect::<String>());
             copy.favorite = false;
-            if copy.own.get(&Field::Password).is_some_and(|p| p == PASSWORD_SAVED) {
-                copy.own.insert(Field::Password, PASSWORD_ASK.into());
+            for state in copy.own.iter_mut().filter(|(f, p)| Field::PASSWORDS.contains(f) && *p == PASSWORD_SAVED) {
+                *state.1 = PASSWORD_ASK.into();
             }
             let new_id = copy.id.clone();
             items.insert(at + 1, copy);
@@ -176,6 +208,7 @@ impl Store {
 
     /// Deletes an item and everything in it. Returns the deleted ids. A backup
     /// is always made first; see [`Store::purgeable_passwords`] for their passwords.
+    /// Whatever connected through a deleted item gets [`TUNNEL_MISSING`].
     pub fn delete(&self, id: String) -> Result<Vec<String>, CoreError> {
         self.edit_with_backup(|items| {
             let gone = model::subtree(items, &id);
@@ -183,6 +216,9 @@ impl Store {
                 return Err(CoreError::NotFound);
             }
             items.retain(|i| !gone.contains(&i.id));
+            for tunnel in items.iter_mut().filter_map(|i| i.own.get_mut(&Field::Tunnel)).filter(|t| gone.contains(t)) {
+                *tunnel = TUNNEL_MISSING.into();
+            }
             Ok(gone)
         })
     }
@@ -228,7 +264,18 @@ fn clean(mut item: Item) -> Item {
     if item.kind == ItemKind::Folder {
         item.host.clear();
         item.favorite = false;
+        item.mac_address.clear();
     }
+    // Anything that can't be tidied up is left for `validate` to refuse.
+    if let Some(mac) = validate::mac_address(&item.mac_address) {
+        item.mac_address = mac;
+    }
+    if let Some(options) = item.own.get_mut(&Field::SshOptions)
+        && let Ok(tidy) = parse_ssh_options(options).and_then(format_ssh_options)
+    {
+        *options = tidy;
+    }
+    item.needs_review &= item.own.iter().any(|(f, v)| f.can_run_code() && !v.is_empty());
     item
 }
 
@@ -270,6 +317,9 @@ pub(crate) fn load(path: &Path) -> Result<Option<State>, CoreError> {
     }
     let file: FileIn = serde_json::from_str(&text).map_err(place)?;
     validate::tree(&file.items).map_err(|e| damaged(e.to_string()))?;
+    if !file.retired.iter().all(|k| validate::password_key_ok(k)) {
+        return Err(damaged("it lists an invalid password entry".into()));
+    }
     Ok(Some(State { items: file.items, retired: file.retired }))
 }
 

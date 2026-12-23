@@ -19,35 +19,93 @@ extension ItemKind {
 }
 
 extension Field {
-    public var title: String {
-        switch self {
-        case .username: "Username"
-        case .domain: "Domain"
-        case .password: "Password"
-        case .clipboard: "Clipboard"
-        case .resolution: "Resolution"
-        }
-    }
+    /// Fields that only say whether a password is saved. The password is in the Keychain.
+    public static let passwords: [Field] = [.password, .gatewayPassword]
+
+    /// The value of `.tunnel` when the connection it pointed at was deleted.
+    public static let missingTunnel = "!missing"
+
+    public var title: String { fieldInfo(field: self).title }
 
     /// The values to choose from, or `nil` for free text.
     public var choices: [String]? {
-        switch self {
-        case .username, .domain: nil
-        case .password: [PasswordMode.saved, PasswordMode.ask]
-        case .clipboard: ["on", "off"]
-        case .resolution: ["fit", "1280x800", "1600x900", "1920x1080", "2560x1440"]
-        }
+        let values = fieldInfo(field: self).choices.map(\.value)
+        return values.isEmpty ? nil : values
     }
 
     public func display(_ value: String) -> String {
-        switch (self, value) {
-        case (.password, PasswordMode.saved): "In Keychain"
-        case (.password, _): "Ask every time"
-        case (.clipboard, "on"): "On"
-        case (.clipboard, _): "Off"
-        case (.resolution, "fit"): "Fit to window"
-        case (.resolution, _): value.replacing("x", with: " × ")
+        if let choice = fieldInfo(field: self).choices.first(where: { $0.value == value }) { return choice.title }
+        return switch self {
+        case .resolution: value.replacing("x", with: " × ")
+        case .tunnel where value == Field.missingTunnel: "Deleted connection"
+        case .sshOptions: value.replacing("\n", with: ", ")
         default: value
+        }
+    }
+}
+
+extension Icon: CaseIterable {
+    public static let allCases: [Icon] = [
+        .server, .database, .web, .mail, .files, .directory, .firewall, .router, .switch, .wifi, .cloud, .virtualMachine,
+        .workstation, .terminal, .build, .backup, .log, .printer, .phone, .finance, .security, .production, .staging, .test,
+    ]
+
+    public var title: String {
+        switch self {
+        case .server: "Server"
+        case .database: "Database"
+        case .web: "Web server"
+        case .mail: "Mail server"
+        case .files: "File server"
+        case .directory: "Directory"
+        case .firewall: "Firewall"
+        case .router: "Router"
+        case .switch: "Switch"
+        case .wifi: "Wi-Fi"
+        case .cloud: "Cloud"
+        case .virtualMachine: "Virtual machine"
+        case .workstation: "Workstation"
+        case .terminal: "Terminal"
+        case .build: "Build server"
+        case .backup: "Backup"
+        case .log: "Logs"
+        case .printer: "Printer"
+        case .phone: "Phone"
+        case .finance: "Finance"
+        case .security: "Security"
+        case .production: "Production"
+        case .staging: "Staging"
+        case .test: "Test"
+        }
+    }
+
+    /// The SF Symbol to draw.
+    public var symbol: String {
+        switch self {
+        case .server: "server.rack"
+        case .database: "cylinder.split.1x2"
+        case .web: "globe"
+        case .mail: "envelope"
+        case .files: "externaldrive"
+        case .directory: "person.2"
+        case .firewall: "flame"
+        case .router: "wifi.router"
+        case .switch: "network"
+        case .wifi: "wifi"
+        case .cloud: "cloud"
+        case .virtualMachine: "square.stack.3d.up"
+        case .workstation: "desktopcomputer"
+        case .terminal: "terminal"
+        case .build: "hammer"
+        case .backup: "clock.arrow.circlepath"
+        case .log: "doc.text"
+        case .printer: "printer"
+        case .phone: "phone"
+        case .finance: "banknote"
+        case .security: "lock.shield"
+        case .production: "bolt"
+        case .staging: "theatermasks"
+        case .test: "testtube.2"
         }
     }
 }

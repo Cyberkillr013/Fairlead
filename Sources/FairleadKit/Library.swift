@@ -42,11 +42,28 @@ public final class Library {
         return Set(store.visibleIds(query: query, favoritesOnly: favoritesOnly))
     }
 
-    /// The saved password an item signs in with: its own or the one it inherits.
-    public func savedPassword(for id: String) throws -> String? {
-        let resolved = resolve(.password, for: id)
-        guard resolved.value == PasswordMode.saved, let source = resolved.sourceId else { return nil }
-        return try vault.password(for: source)
+    /// Every setting to open a connection with. Imported settings that wait for a
+    /// review are off here, so use this and not `resolve` to act on a setting.
+    public func effective(for id: String) throws -> [Field: String] { try store.effective(id: id) }
+
+    /// Imported settings that stay off until the user has seen them.
+    public func pendingReview(for id: String) -> [PendingSetting] {
+        _ = items // so views refresh when the tree changes
+        return store.pendingReview(id: id)
+    }
+
+    public func markReviewed(_ id: String) throws {
+        try store.markReviewed(id: id)
+        items = store.items()
+    }
+
+    /// The saved password an item signs in with, or the one for its gateway: its
+    /// own or the one it inherits.
+    public func savedPassword(_ field: Field = .password, for id: String) throws -> String? {
+        let resolved = resolve(field, for: id)
+        guard resolved.value == PasswordMode.saved, let source = resolved.sourceId,
+              let key = passwordKey(id: source, field: field) else { return nil }
+        return try vault.password(for: key)
     }
 
     public func isInside(_ id: String, _ ancestor: String) -> Bool {
@@ -60,33 +77,45 @@ public final class Library {
 
     /// Adds (empty id) or updates an item and returns its id.
     @discardableResult
-    public func save(_ item: Item, password: PasswordChange = .unchanged) throws -> String {
+    public func save(_ item: Item, password: PasswordChange = .unchanged,
+                     gatewayPassword: PasswordChange = .unchanged) throws -> String {
         defer { items = store.items() }
         var item = item
         let isNew = item.id.isEmpty
-        // The password state only ever changes below, never through `item.own`.
-        item.own[.password] = isNew ? nil : self[item.id]?.own[.password]
+        // The password states only ever change below, never through `item.own`.
+        for field in Field.passwords { item.own[field] = isNew ? nil : self[item.id]?.own[field] }
         if isNew { item.id = try store.add(item: item) } else { try store.update(item: item) }
 
-        switch password {
-        case .unchanged: break
-        case .set(let secret):
-            do { try vault.setPassword(secret, for: item.id) } catch {
-                if isNew { _ = try? store.delete(id: item.id) }
-                throw error
+        do {
+            try apply(password, to: .password, of: &item)
+            try apply(gatewayPassword, to: .gatewayPassword, of: &item)
+        } catch {
+            if isNew {
+                _ = try? store.delete(id: item.id)
+                try? removeUnusedPasswords()
             }
-            item.own[.password] = PasswordMode.saved
-            try store.update(item: item)
-        case .ask, .inherit:
-            if case .ask = password { item.own[.password] = PasswordMode.ask } else { item.own[.password] = nil }
-            try store.update(item: item)
-            try vault.deletePassword(for: item.id)
+            throw error
         }
         return item.id
     }
 
+    private func apply(_ change: PasswordChange, to field: Field, of item: inout Item) throws {
+        guard let key = passwordKey(id: item.id, field: field) else { return }
+        switch change {
+        case .unchanged: break
+        case .set(let secret):
+            try vault.setPassword(secret, for: key)
+            item.own[field] = PasswordMode.saved
+            try store.update(item: item)
+        case .ask, .inherit:
+            if case .ask = change { item.own[field] = PasswordMode.ask } else { item.own[field] = nil }
+            try store.update(item: item)
+            try vault.deletePassword(for: key)
+        }
+    }
+
     public func set(_ field: Field, to value: String?, for id: String) throws {
-        guard field != .password, var item = self[id] else { return }
+        guard !Field.passwords.contains(field), var item = self[id] else { return }
         item.own[field] = value
         try save(item)
     }
@@ -104,9 +133,9 @@ public final class Library {
     /// Removes the Keychain entries that neither the tree nor any backup needs.
     public func removeUnusedPasswords() throws {
         // An unreadable backup might still need one, so then nothing is removed.
-        guard let ids = try? store.purgeablePasswords(), !ids.isEmpty else { return }
-        for id in ids { try vault.deletePassword(for: id) }
-        try store.passwordsPurged(ids: ids)
+        guard let keys = try? store.purgeablePasswords(), !keys.isEmpty else { return }
+        for key in keys { try vault.deletePassword(for: key) }
+        try store.passwordsPurged(keys: keys)
     }
 
     /// Imports everything in the plan. Returns how many passwords the Keychain
@@ -115,11 +144,11 @@ public final class Library {
         try store.import(plan: plan)
         defer { items = store.items() }
         var saved: [String] = [], refused = 0
-        for id in plan.passwordIds() {
-            guard let secret = plan.password(id: id) else { continue }
-            do { try vault.setPassword(secret, for: id); saved.append(id) } catch { refused += 1 }
+        for key in plan.passwordIds() {
+            guard let secret = plan.password(key: key) else { continue }
+            do { try vault.setPassword(secret, for: key); saved.append(key) } catch { refused += 1 }
         }
-        try store.passwordsSaved(ids: saved)
+        try store.passwordsSaved(keys: saved)
         return refused
     }
 
@@ -151,8 +180,12 @@ public final class Library {
         items = store.items()
         // The backup may say a password is saved that was removed since. Ask instead.
         guard let stored = try? vault.storedIDs() else { return }
-        for var item in items where item.own[.password] == PasswordMode.saved && !stored.contains(item.id) {
-            item.own[.password] = PasswordMode.ask
+        for var item in items {
+            let gone = Field.passwords.filter { field in
+                item.own[field] == PasswordMode.saved && passwordKey(id: item.id, field: field).map(stored.contains) != true
+            }
+            guard !gone.isEmpty else { continue }
+            for field in gone { item.own[field] = PasswordMode.ask }
             try store.update(item: item)
         }
         items = store.items()
@@ -161,11 +194,13 @@ public final class Library {
     public func duplicate(_ id: String) throws -> String {
         let copy = try store.duplicate(id: id)
         items = store.items()
-        // If the Keychain says no, the copy simply keeps asking for its password.
-        if self[id]?.own[.password] == PasswordMode.saved,
-           let secret = try? vault.password(for: id), let item = self[copy] {
-            _ = try? save(item, password: .set(secret))
+        // If the Keychain says no, the copy simply keeps asking for its passwords.
+        func change(_ field: Field) -> PasswordChange {
+            guard self[id]?.own[field] == PasswordMode.saved, let key = passwordKey(id: id, field: field),
+                  let secret = try? vault.password(for: key) else { return .unchanged }
+            return .set(secret)
         }
+        if let item = self[copy] { _ = try? save(item, password: change(.password), gatewayPassword: change(.gatewayPassword)) }
         return copy
     }
 

@@ -263,7 +263,7 @@ impl Store {
         fs::remove_file(dir.join(name)).map_err(Into::into)
     }
 
-    /// Ids whose Keychain password nothing needs any more: not the tree, and not
+    /// Keychain entries (see `password_key`) that nothing needs any more: not the tree, and not
     /// any backup. If a backup can't be read this fails, because it may need one.
     pub fn purgeable_passwords(&self) -> Result<Vec<String>, CoreError> {
         let inner = self.lock();
@@ -279,9 +279,9 @@ impl Store {
     }
 
     /// Call after removing those Keychain entries.
-    pub fn passwords_purged(&self, ids: Vec<String>) -> Result<(), CoreError> {
+    pub fn passwords_purged(&self, keys: Vec<String>) -> Result<(), CoreError> {
         self.commit(false, |state| {
-            state.retired.retain(|id| !ids.contains(id));
+            state.retired.retain(|key| !keys.contains(key));
             Ok(())
         })
     }

@@ -131,11 +131,180 @@ fn weaker_security_is_never_imported() {
     assert_eq!(notes, [both.to_vec(), both.to_vec(), vec![]]);
 }
 
+fn ssh(name: &str, more: &str) -> String {
+    node(name, more).replace("\"RDP\"", "\"SSH2\"")
+}
+
+/// The plan's items in a store of their own.
+fn stored(p: &ImportPlan) -> (tempfile::TempDir, Store) {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path().join("c.json").to_string_lossy().into()).unwrap();
+    store.import(p).unwrap();
+    (dir, store)
+}
+
+fn id(p: &ImportPlan, name: &str) -> String {
+    p.items.iter().find(|i| i.name == name).unwrap().id.clone()
+}
+
 #[test]
-fn commands_are_not_imported() {
-    let p = plan(&node("a", "SSHOptions=\"-o ProxyCommand=evil\" OpeningCommand=\"evil\" PreExtApp=\"evil\" Descr=\"hello\""));
-    assert_eq!(p.left_out(), ["SSH options", "external tools", "notes", "opening commands"]);
-    assert!(!format!("{:?}", p.items).contains("evil"));
+fn whatever_can_run_something_is_off_until_reviewed() {
+    let body = format!(
+        "<Node Name=\"F\" Type=\"Container\" OpeningCommand=\"uptime\" PreExtApp=\"Folder tool\">{}{}</Node>",
+        ssh(
+            "a",
+            "SSHOptions=\"-C -o ProxyCommand=evil -pw Fake-Secret\" InheritOpeningCommand=\"true\" PostExtApp=\"WinSCP\" ExtApp=\"C:\\evil.exe\""
+        ),
+        ssh("plain", ""),
+    );
+    let p = plan(&body);
+    assert!(p.left_out().is_empty(), "{:?}", p.left_out());
+    let notes = &p.rows()[0].notes;
+    assert!(notes.contains(&"Off until you review it: SSH options, opening command, tool after disconnecting".into()), "{notes:?}");
+    assert!(notes.contains(&"The SSH option ProxyCommand is left out".into()), "{notes:?}");
+    let everything = format!("{:?} {:?}", p.items, p.rows());
+    assert!(!everything.contains("evil") && !everything.contains("Fake-Secret"), "{everything}");
+    assert!(p.rows()[1].notes.is_empty());
+
+    let (_dir, store) = stored(&p);
+    let (f, a) = (id(&p, "F"), id(&p, "a"));
+    let get = |field| store.effective(a.clone()).unwrap()[&field].clone();
+    assert_eq!((get(Field::OpeningCommand), get(Field::SshOptions), get(Field::ToolAfter)), Default::default());
+    assert_eq!(store.pending_review(a.clone()).len(), 3);
+    store.mark_reviewed(a.clone()).unwrap();
+    assert_eq!((get(Field::SshOptions), get(Field::OpeningCommand)), ("Compression=yes".into(), "".into()));
+    let pending = store.pending_review(a.clone());
+    assert_eq!(pending.iter().map(|p| (p.field, p.source_id.clone())).collect::<Vec<_>>(), [(Field::OpeningCommand, f.clone())]);
+    store.mark_reviewed(f).unwrap();
+    assert_eq!(get(Field::OpeningCommand), "uptime");
+    assert!(store.effective(id(&p, "plain")).unwrap()[&Field::ToolBefore].is_empty(), "it didn't inherit in mRemoteNG");
+}
+
+#[test]
+fn rdp_settings_are_mapped() {
+    let more = "Descr=\"Line 1&#13;&#10;Line 2\" Icon=\"Database\" TabColor=\"#FF00AAFF\" EnvironmentTags=\"#PROD; web,\" MacAddress=\"00-11-22-AA-BB-CC\" \
+        UserField=\"rack 4\" Colors=\"Colors16Bit\" Resolution=\"SmartSize\" DisplayWallpaper=\"false\" DisableFullWindowDrag=\"true\" \
+        NetworkConnectionType=\"Lan\" RedirectSound=\"LeaveAtRemoteComputer\" SoundQuality=\"High\" RedirectAudioCapture=\"true\" \
+        RedirectKeys=\"true\" RedirectDiskDrives=\"All\" ConnectToConsole=\"true\" UseRestrictedAdmin=\"true\" \
+        RDGatewayUsageMethod=\"Detect\" RDGatewayHostname=\"gw.example\" RDGatewayUseConnectionCredentials=\"No\" RDGatewayUsername=\"gwuser\" \
+        LoadBalanceInfo=\"tsv://fake\" StartProgram=\"C:\\app.exe\" RDPMinutesToIdleTimeout=\"30\"";
+    let p = plan(&node("a", more));
+    assert_eq!(p.left_out(), ["shared drives"]);
+    assert_eq!(p.rows()[0].notes, ["Shares with the server: microphone", "Uses the gateway gw.example"]);
+    let i = &p.items[0];
+    assert_eq!((i.notes.as_str(), i.icon, i.mac_address.as_str()), ("Line 1\nLine 2", Some(Icon::Database), "00:11:22:aa:bb:cc"));
+    let want = [
+        (Field::TabColor, "#00aaff"),
+        (Field::Tags, "#PROD, web"),
+        (Field::UserField, "rack 4"),
+        (Field::ColorDepth, "16"),
+        (Field::Resolution, "smart"),
+        (Field::Wallpaper, "off"),
+        (Field::WindowDrag, "off"),
+        (Field::NetworkType, "lan"),
+        (Field::Sound, "remote"),
+        (Field::SoundQuality, "high"),
+        (Field::Microphone, "on"),
+        (Field::KeyCombinations, "on"),
+        (Field::Console, "on"),
+        (Field::CredentialProtection, "restricted_admin"),
+        (Field::GatewayUsage, "detect"),
+        (Field::GatewayHost, "gw.example"),
+        (Field::GatewayLogin, "separate"),
+        (Field::GatewayUsername, "gwuser"),
+        (Field::LoadBalanceInfo, "tsv://fake"),
+        (Field::StartProgram, "C:\\app.exe"),
+        (Field::IdleTimeout, "30"),
+    ];
+    assert_eq!(i.own, want.into_iter().map(|(f, v)| (f, v.to_owned())).collect(), "and nothing else");
+    assert!(!i.needs_review);
+}
+
+#[test]
+fn new_settings_follow_the_inheritance_in_the_file() {
+    let body = format!(
+        "<Node Name=\"F\" Type=\"Container\" Colors=\"Colors16Bit\" ConnectToConsole=\"true\" Descr=\"from F\" RedirectPrinters=\"true\">{}{}</Node>",
+        node(
+            "yes",
+            "InheritColors=\"true\" InheritUseConsoleSession=\"true\" InheritDescription=\"true\" InheritRedirectPrinters=\"true\""
+        ),
+        node("no", "Colors=\"Colors24Bit\""),
+    );
+    let p = plan(&body);
+    let (_dir, store) = stored(&p);
+    let folder = id(&p, "F");
+    for field in [Field::ColorDepth, Field::Console, Field::Printers] {
+        assert_eq!(store.resolve(id(&p, "yes"), field).source_id.as_ref(), Some(&folder), "{field:?}");
+    }
+    let no = store.effective(id(&p, "no")).unwrap();
+    assert_eq!((no[&Field::ColorDepth].as_str(), no[&Field::Console].as_str(), no[&Field::Printers].as_str()), ("24", "off", "off"));
+    assert_eq!(p.items.iter().map(|i| i.notes.as_str()).collect::<Vec<_>>(), ["from F", "from F", ""]);
+}
+
+#[test]
+fn gateway_passwords_are_kept_apart() {
+    let body = format!(
+        "<Node Name=\"F\" Type=\"Container\" RDGatewayPassword=\"{}\">{}{}</Node>",
+        sealed("Fake-Gateway"),
+        node("a", &format!("Password=\"{}\" InheritRDGatewayPassword=\"true\"", sealed("Fake-Main"))),
+        node("b", "RDGatewayPassword=\"AAAA\""),
+    );
+    let p = plan(&body);
+    let (folder, a) = (id(&p, "F"), id(&p, "a"));
+    assert_eq!(p.password_ids(), [format!("{folder}.gateway"), a.clone()]);
+    assert_eq!(p.password(format!("{folder}.gateway")).as_deref(), Some("Fake-Gateway"));
+    assert_eq!(p.rows()[1].notes, ["Its gateway password couldn't be read"]);
+
+    let (dir, store) = stored(&p);
+    store.passwords_saved(p.password_ids()).unwrap();
+    let get = |id: &str, f| store.resolve(id.into(), f).value;
+    assert_eq!((get(&a, Field::Password), get(&a, Field::GatewayPassword)), ("saved".into(), "saved".into()));
+    assert_eq!((get(&folder, Field::Password), get(&folder, Field::GatewayPassword)), ("ask".into(), "saved".into()));
+    assert_eq!(get(&id(&p, "b"), Field::GatewayPassword), "ask");
+    assert!(!std::fs::read_to_string(dir.path().join("c.json")).unwrap().contains("Fake-"));
+}
+
+#[test]
+fn tunnels_are_found_by_name() {
+    let tunnel = |name: &str| format!("SSHTunnelConnectionName=\"{name}\"");
+    let body = [
+        node("a", &tunnel("jump")),
+        node("jump", ""),
+        ssh("jump", ""),
+        node("lost", &tunnel("nowhere")),
+        ssh("x", &tunnel("y")),
+        ssh("y", &tunnel("x")),
+        ssh("self", &tunnel("self")),
+        format!(
+            "<Node Name=\"F\" Type=\"Container\" {}>{}{}</Node>",
+            tunnel("gone"),
+            node("inherits", "InheritSSHTunnelConnectionName=\"true\""),
+            node("direct", "")
+        ),
+    ];
+    let p = plan(&body.concat());
+    let (_dir, store) = stored(&p);
+    let get = |name| store.resolve(id(&p, name), Field::Tunnel).value;
+    let jump = p.items.iter().find(|i| i.name == "jump" && i.kind == ItemKind::Ssh).unwrap().id.clone();
+    assert_eq!(get("a"), jump);
+    for name in ["lost", "x", "self", "inherits"] {
+        assert_eq!(get(name), TUNNEL_MISSING, "{name}");
+        assert_eq!(p.rows().iter().find(|r| r.name == name).unwrap().notes.len(), 1, "{name}");
+    }
+    assert_eq!((get("y"), get("direct")), (id(&p, "x"), "".into()));
+}
+
+#[test]
+fn values_that_make_no_sense_are_left_out_with_a_note() {
+    let long = "x".repeat(20_000);
+    let more = format!(
+        "Descr=\"{long}\" UserField=\"{long}\" RDGatewayHostname=\"-oProxyCommand=evil\" RDPMinutesToIdleTimeout=\"-3\" MacAddress=\"evil\" \
+         TabColor=\"evil\" Colors=\"evil\" Resolution=\"Res1x1\" PreExtApp=\"../evil\" StartProgram=\"a&#10;evil\""
+    );
+    let p = plan(&node("a", &more));
+    assert!(p.items[0].own.is_empty(), "{:?}", p.items[0].own);
+    assert_eq!(p.items[0].notes.len(), MAX_NOTES);
+    assert_eq!(p.rows()[0].notes.len(), 8, "{:?}", p.rows()[0].notes);
 }
 
 #[test]
