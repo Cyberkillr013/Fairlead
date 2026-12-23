@@ -11,6 +11,7 @@ static void *commands(void *argument)
 {
 	fake_server *server = argument;
 	char line[1024];
+	int width = 0, height = 0;
 	while (fgets(line, sizeof(line), stdin)) {
 		line[strcspn(line, "\r\n")] = 0;
 		if (strcmp(line, "cert 1") == 0)
@@ -36,11 +37,23 @@ static void *commands(void *argument)
 			server->text[len++] = 0;
 			server->text_len = len;
 			server->offer = 1;
+		} else if (strncmp(line, "delay ", 6) == 0)
+			server->resize_delay = atoi(line + 6);
+		else if (strncmp(line, "paint ", 6) == 0)
+			server->paint_ms = atoi(line + 6);
+		else if (strncmp(line, "ignore ", 7) == 0)
+			server->ignore_sizes = atoi(line + 7);
+		else if (strcmp(line, "display on") == 0 || strcmp(line, "display off") == 0)
+			server->no_display_control = line[9] == 'f';
+		else if (strcmp(line, "graphics on") == 0 || strcmp(line, "graphics off") == 0)
+			server->graphics = line[10] == 'n';
+		else if (sscanf(line, "size %d %d", &width, &height) == 2 && width > 0 && height > 0) {
+			server->force_height = height;
+			server->force_width = width;
 		} else if (strcmp(line, "quit") == 0)
 			exit(0);
 		else {
-			printf("commands: cert 1, cert 2 (from the next connection on), drop, logoff, "
-			       "takeover, redirect, copy <text>, quit\n");
+			printf("unknown command; see the top of Scripts/fake-rdp-server.sh\n");
 			fflush(stdout);
 			continue;
 		}
@@ -58,6 +71,10 @@ int main(int argc, char **argv)
 	}
 	fake_server *server = calloc(1, sizeof(*server));
 	const int listener = server ? fake_server_prepare(server, argv[2]) : -1;
+	if (server) { // like Windows
+		server->graphics = server->paint = 1;
+		server->paint_ms = 150;
+	}
 	if (listener < 0) {
 		fprintf(stderr, "could not start\n");
 		return 1;

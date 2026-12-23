@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <openssl/evp.h>
@@ -124,10 +125,40 @@ static uint32_t picture(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
 	return (x * 255 / width) * 0x010101;
 }
 
-// Uncompressed pictures travel with the bottom row first.
-static void send_pixels(rdpContext *context, uint32_t left, uint32_t top, uint32_t width,
-                        uint32_t height, const uint32_t *pixels)
+enum { TILE = 64 };
+static uint32_t desktop_width, desktop_height;
+static bool active;       // false while the session is being reactivated
+static bool graphics_on;  // the graphics pipeline is up, with surface 1 as the desktop
+static struct {
+	bool running;
+	uint32_t tile, tiles;
+	uint64_t started;
+} painting;
+
+static uint64_t now_ms(void)
 {
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000;
+}
+
+static void graphics_tile(freerdp_peer *peer, uint32_t left, uint32_t top, uint32_t width,
+                          uint32_t height, const uint32_t *pixels);
+
+// Sends a tile given from the top row down. `pixels` may change.
+static void send_tile(freerdp_peer *peer, uint32_t left, uint32_t top, uint32_t width,
+                      uint32_t height, uint32_t *pixels)
+{
+	if (graphics_on) {
+		graphics_tile(peer, left, top, width, height, pixels);
+		return;
+	}
+	// Here uncompressed pictures travel with the bottom row first.
+	for (uint32_t y = 0; y < height / 2; y++) {
+		for (uint32_t x = 0; x < width; x++) {
+			const uint32_t upper = pixels[y * width + x];
+			pixels[y * width + x] = pixels[(height - 1 - y) * width + x];
+			pixels[(height - 1 - y) * width + x] = upper;
+		}
+	}
 	SURFACE_BITS_COMMAND command = {
 		.cmdType = CMDTYPE_SET_SURFACE_BITS,
 		.destLeft = left,
@@ -140,35 +171,52 @@ static void send_pixels(rdpContext *context, uint32_t left, uint32_t top, uint32
 		         .bitmapDataLength = width * height * 4,
 		         .bitmapData = (BYTE *)pixels },
 	};
-	(void)context->update->SurfaceBits(context, &command);
+	(void)peer->context->update->SurfaceBits(peer->context, &command);
 }
 
-static void draw_picture(rdpContext *context)
+static void start_painting(void)
 {
-	enum { TILE = 64 };
-	const uint32_t width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
-	const uint32_t height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
-	for (uint32_t top = 0; top < height; top += TILE) {
-		for (uint32_t left = 0; left < width; left += TILE) {
-			uint32_t pixels[TILE * TILE];
-			const uint32_t w = MIN(TILE, width - left), h = MIN(TILE, height - top);
-			for (uint32_t i = 0; i < w * h; i++)
-				pixels[i] = picture(left + i % w, top + h - 1 - i / w, width, height);
-			send_pixels(context, left, top, w, h, pixels);
-		}
+	if (!S->paint)
+		return;
+	const uint32_t across = (desktop_width + TILE - 1) / TILE;
+	const uint32_t down = (desktop_height + TILE - 1) / TILE;
+	painting.running = true;
+	painting.tile = 0;
+	painting.tiles = across * down;
+	painting.started = now_ms();
+}
+
+// Paints as many tiles as are due by now.
+static void go_on_painting(freerdp_peer *peer)
+{
+	if (!painting.running || !active)
+		return;
+	const uint64_t passed = now_ms() - painting.started + 1, duration = (uint64_t)S->paint_ms;
+	const uint32_t due = passed >= duration ? painting.tiles
+	                                        : (uint32_t)(painting.tiles * passed / duration);
+	const uint32_t across = (desktop_width + TILE - 1) / TILE;
+	for (; painting.tile < due; painting.tile++) {
+		uint32_t pixels[TILE * TILE];
+		const uint32_t left = painting.tile % across * TILE, top = painting.tile / across * TILE;
+		const uint32_t w = MIN(TILE, desktop_width - left), h = MIN(TILE, desktop_height - top);
+		for (uint32_t i = 0; i < w * h; i++)
+			pixels[i] = picture(left + i % w, top + i / w, desktop_width, desktop_height);
+		send_tile(peer, left, top, w, h, pixels);
+	}
+	if (painting.tile == painting.tiles) {
+		painting.running = false;
+		S->paints++;
 	}
 }
 
-static void draw_square(rdpContext *context, uint32_t left, uint32_t top)
+static void draw_square(freerdp_peer *peer, uint32_t left, uint32_t top)
 {
 	enum { SIDE = 32 };
 	uint32_t pixels[SIDE * SIDE];
 	for (int i = 0; i < SIDE * SIDE; i++)
 		pixels[i] = 0xEE2211;
-	const uint32_t width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
-	const uint32_t height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
-	if (left + SIDE <= width && top + SIDE <= height)
-		send_pixels(context, left, top, SIDE, SIDE, pixels);
+	if (left + SIDE <= desktop_width && top + SIDE <= desktop_height)
+		send_tile(peer, left, top, SIDE, SIDE, pixels);
 }
 
 // MARK: Channels (static ones, spoken by hand so that tests can also send nonsense)
@@ -292,35 +340,236 @@ static void clipboard_receive(freerdp_peer *peer, const uint8_t *data, size_t le
 	}
 }
 
-// Dynamic channels (MS-RDPEDYC), just enough for one: display control (MS-RDPEDISP).
-enum { DISPLAY_ID = 7 };
+// MARK: Dynamic channels (MS-RDPEDYC), just enough for two of them
+
+enum { DISPLAY_ID = 7, GRAPHICS_ID = 8, DYNAMIC_MAX = 1590 };
+
+static void dynamic_send(freerdp_peer *peer, uint8_t id, const void *data, size_t len)
+{
+	uint8_t message[6 + DYNAMIC_MAX];
+	const uint8_t *bytes = data;
+	size_t header = 2;
+	message[0] = 0x30;
+	message[1] = id;
+	if (len > DYNAMIC_MAX) { // first part, with the total as 4 bytes
+		const uint32_t total = (uint32_t)len;
+		message[0] = 0x28;
+		memcpy(message + 2, &total, 4);
+		header = 6;
+	}
+	do {
+		const size_t part = MIN(len, DYNAMIC_MAX);
+		memcpy(message + header, bytes, part);
+		send_message(peer, &dynamic, message, header + part);
+		bytes += part;
+		len -= part;
+		message[0] = 0x30;
+		header = 2;
+	} while (len > 0);
+}
+
+static void dynamic_create(freerdp_peer *peer, uint8_t id, const char *name)
+{
+	uint8_t create[80] = { 0x10, id };
+	const size_t len = strlen(name) + 1;
+	memcpy(create + 2, name, len);
+	send_message(peer, &dynamic, create, 2 + len);
+}
+
+// Graphics pipeline (MS-RDPEGFX), uncompressed
+enum {
+	TILE_TO_SURFACE = 0x01,
+	SURFACE_TO_CACHE = 0x06,
+	CREATE_SURFACE = 0x09,
+	DELETE_SURFACE = 0x0A,
+	START_FRAME = 0x0B,
+	END_FRAME = 0x0C,
+	RESET_GRAPHICS = 0x0E,
+	MAP_SURFACE = 0x0F,
+	CAPS_ADVERTISE = 0x12,
+	CAPS_CONFIRM = 0x13,
+};
+
+static void graphics_send(freerdp_peer *peer, uint16_t type, const void *data, size_t len)
+{
+	uint8_t *message = calloc(1, 10 + len);
+	const uint32_t total = (uint32_t)(8 + len);
+	message[0] = 0xE0; // one segment
+	message[1] = 0x04; // not compressed
+	memcpy(message + 2, &type, 2);
+	memcpy(message + 6, &total, 4);
+	memcpy(message + 10, data, len);
+	dynamic_send(peer, GRAPHICS_ID, message, 10 + len);
+	free(message);
+}
+
+static void create_surface(freerdp_peer *peer, uint16_t id, uint16_t width, uint16_t height)
+{
+	uint8_t create[7];
+	const uint16_t values[] = { id, width, height };
+	memcpy(create, values, 6);
+	create[6] = 0x20; // no alpha
+	graphics_send(peer, CREATE_SURFACE, create, sizeof(create));
+}
+
+static void graphics_resize(freerdp_peer *peer, uint32_t width, uint32_t height)
+{
+	uint8_t reset[332] = { 0 }; // always this long
+	const uint32_t size[] = { width, height, 1, 0, 0, width - 1, height - 1, 1 };
+	memcpy(reset, size, sizeof(size));
+	graphics_send(peer, RESET_GRAPHICS, reset, sizeof(reset));
+	const uint16_t surface = 1;
+	if (graphics_on)
+		graphics_send(peer, DELETE_SURFACE, &surface, 2);
+	create_surface(peer, surface, (uint16_t)width, (uint16_t)height);
+	const uint32_t map[] = { surface, 0, 0 };
+	graphics_send(peer, MAP_SURFACE, map, sizeof(map));
+	graphics_on = true;
+}
+
+static void graphics_tile(freerdp_peer *peer, uint32_t left, uint32_t top, uint32_t width,
+                          uint32_t height, const uint32_t *pixels)
+{
+	static uint32_t frame;
+	const uint32_t start[] = { 0, ++frame };
+	const uint32_t len = width * height * 4;
+	const uint16_t rect[] = { (uint16_t)left, (uint16_t)top, (uint16_t)(left + width),
+		                      (uint16_t)(top + height) };
+	uint8_t *tile = calloc(1, 17 + len);
+	tile[0] = 1;    // surface; codec 0
+	tile[4] = 0x20; // no alpha
+	memcpy(tile + 5, rect, 8);
+	memcpy(tile + 13, &len, 4);
+	memcpy(tile + 17, pixels, len);
+	graphics_send(peer, START_FRAME, start, sizeof(start));
+	graphics_send(peer, TILE_TO_SURFACE, tile, 17 + len);
+	graphics_send(peer, END_FRAME, &frame, 4);
+	free(tile);
+}
+
+static void attack_graphics(freerdp_peer *peer, int attack)
+{
+	switch (attack) {
+	case FAKE_ATTACK_HUGE_SURFACE:
+		create_surface(peer, 2, 65535, 65535);
+		break;
+	case FAKE_ATTACK_MANY_LARGE_SURFACES:
+		for (uint16_t id = 2; id < 40; id++)
+			create_surface(peer, id, 4096, 4096);
+		break;
+	case FAKE_ATTACK_MANY_TINY_SURFACES:
+		// 60 x 60 becomes 64 x 64, 16 KB each: a gigabyte in all
+		for (uint32_t id = 2; id < 65535; id++)
+			create_surface(peer, (uint16_t)id, 60, 60);
+		break;
+	case FAKE_ATTACK_SAME_SURFACE_AGAIN:
+		for (int i = 0; i < 300; i++)
+			create_surface(peer, 2, 2000, 2000);
+		break;
+	case FAKE_ATTACK_FULL_CACHE:
+		create_surface(peer, 2, 2000, 2000);
+		for (uint16_t slot = 1; slot < 200; slot++) {
+			uint8_t store[20] = { 2, 0, (uint8_t)slot }; // surface, key, slot, rectangle
+			const uint16_t rest[] = { slot, 0, 0, 2000, 2000 };
+			memcpy(store + 10, rest, sizeof(rest));
+			graphics_send(peer, SURFACE_TO_CACHE, store, sizeof(store));
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+// Display control (MS-RDPEDISP)
+static struct {
+	bool waiting;
+	uint32_t width, height;
+	uint64_t due;
+} next_size;
+
+static void set_size(freerdp_peer *peer, uint32_t width, uint32_t height)
+{
+	desktop_width = width;
+	desktop_height = height;
+	S->width = (int)width;
+	S->height = (int)height;
+	if (graphics_on) {
+		graphics_resize(peer, width, height);
+		start_painting();
+		return;
+	}
+	rdpSettings *s = peer->context->settings;
+	active = false; // until on_activate
+	if (!freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, width) ||
+	    !freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, height) ||
+	    !peer->context->update->DesktopResize(peer->context))
+		_exit(10);
+}
+
+static void size_requested(const uint8_t *data, size_t len)
+{
+	static uint64_t last;
+	const uint64_t now = now_ms();
+	if (S->size_requests > 0 && now - last < (uint64_t)S->shortest_gap)
+		S->shortest_gap = (int)(now - last);
+	last = now;
+	S->size_requests++;
+
+	// header: type, length; then size of an entry, their number, the entry
+	const uint8_t *m = data + 16; // flags, left, top, width, height, mm wide, mm high, ...
+	const uint32_t width = read32(m + 12), height = read32(m + 16);
+	const uint32_t mm_wide = read32(m + 20), mm_high = read32(m + 24);
+	const uint32_t turned = read32(m + 28), scale = read32(m + 32), device = read32(m + 36);
+	const bool good = len == 56 && read32(data + 4) == 56 && read32(data + 8) == 40 &&
+	                  read32(data + 12) == 1 && read32(m) == 1 && read32(m + 4) == 0 &&
+	                  read32(m + 8) == 0 && width % 2 == 0 && width >= 200 && width <= 8192 &&
+	                  height >= 200 && height <= 8192 && mm_wide >= 10 && mm_wide <= 10000 &&
+	                  mm_high >= 10 && mm_high <= 10000 && turned == 0 && scale >= 100 &&
+	                  scale <= 500 && (device == 100 || device == 140 || device == 180);
+	SAY("size request %ux%u at %u%%%s", width, height, scale, good ? "" : " INVALID");
+	if (!good) {
+		S->bad_size_requests++;
+		return;
+	}
+	if (S->ignore_sizes > 0) {
+		S->ignore_sizes--;
+		return;
+	}
+	S->asked_width = (int)width;
+	S->asked_height = (int)height;
+	S->asked_scale = (int)scale;
+	if (!next_size.waiting)
+		next_size.due = now + (uint64_t)S->resize_delay;
+	next_size.waiting = true;
+	next_size.width = width;
+	next_size.height = height;
+}
 
 static void dynamic_receive(freerdp_peer *peer, const uint8_t *data, size_t len)
 {
-	static const char name[] = "Microsoft::Windows::RDS::DisplayControl";
 	if (len < 2)
 		return;
 	const int command = data[0] >> 4;
-	if (command == 5) { // the client's version: create the channel
-		uint8_t create[2 + sizeof(name)] = { 0x10, DISPLAY_ID };
-		memcpy(create + 2, name, sizeof(name));
-		send_message(peer, &dynamic, create, sizeof(create));
-	} else if (command == 1 && data[1] == DISPLAY_ID && len >= 6 && read32(data + 2) == 0) {
+	const uint8_t id = data[1];
+	if (command == 5) { // the client's version: create the channels
+		if (!S->no_display_control)
+			dynamic_create(peer, DISPLAY_ID, "Microsoft::Windows::RDS::DisplayControl");
+		if (S->graphics)
+			dynamic_create(peer, GRAPHICS_ID, "Microsoft::Windows::RDS::Graphics");
+	} else if (command == 1 && id == DISPLAY_ID && len >= 6 && read32(data + 2) == 0) {
 		const uint32_t caps[] = { 5, 20, 1, 8192, 8192 };
-		uint8_t message[2 + sizeof(caps)] = { 0x30, DISPLAY_ID };
-		memcpy(message + 2, caps, sizeof(caps));
-		send_message(peer, &dynamic, message, sizeof(message));
-	} else if (command == 3 && data[1] == DISPLAY_ID && len >= 2 + 16 + 40 && read32(data + 2) == 2) {
-		const uint8_t *monitor = data + 2 + 16; // flags, left, top, width, height, ...
-		const uint32_t width = read32(monitor + 12), height = read32(monitor + 16);
-		S->asked_width = (int)width;
-		S->asked_height = (int)height;
-		S->asked_scale = (int)read32(monitor + 32);
-		SAY("resize %ux%u at %d%%", width, height, (int)S->asked_scale);
-		rdpSettings *s = peer->context->settings;
-		if (freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, width) &&
-		    freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, height))
-			(void)peer->context->update->DesktopResize(peer->context);
+		dynamic_send(peer, DISPLAY_ID, caps, sizeof(caps));
+	} else if (command == 3 && id == DISPLAY_ID && len >= 2 + 56 && read32(data + 2) == 2) {
+		size_requested(data + 2, len - 2);
+	} else if (command == 3 && id == GRAPHICS_ID && len >= 10 && data[2] == CAPS_ADVERTISE) {
+		// The client offers sets of version, length, flags. Take version 8 with its flags.
+		uint32_t confirm[] = { 0x00080004, 4, 0 };
+		for (size_t at = 12; at + 12 <= len; at += 8 + read32(data + at + 4))
+			if (read32(data + at) == confirm[0])
+				confirm[2] = read32(data + at + 8);
+		graphics_send(peer, CAPS_CONFIRM, confirm, sizeof(confirm));
+		graphics_resize(peer, desktop_width, desktop_height);
+		start_painting();
 	}
 }
 
@@ -371,10 +620,20 @@ static BOOL on_logon(freerdp_peer *peer, const SEC_WINNT_AUTH_IDENTITY *identity
 	return TRUE;
 }
 
-static BOOL on_yes(freerdp_peer *peer)
+static BOOL on_connect(freerdp_peer *peer)
 {
 	(void)peer;
 	return TRUE;
+}
+
+// Just before the server tells the client the desktop size.
+static BOOL on_capabilities(freerdp_peer *peer)
+{
+	rdpSettings *s = peer->context->settings;
+	if (S->first_width == 0)
+		return TRUE;
+	return freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, (uint32_t)S->first_width) &&
+	       freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, (uint32_t)S->first_height);
 }
 
 static void copy_setting(char *to, size_t size, const rdpSettings *s,
@@ -393,8 +652,12 @@ static BOOL on_activate(freerdp_peer *peer)
 	S->sound_on_server = freerdp_settings_get_bool(s, FreeRDP_RemoteConsoleAudio);
 	copy_setting(S->program, sizeof(S->program), s, FreeRDP_AlternateShell);
 	copy_setting(S->folder, sizeof(S->folder), s, FreeRDP_ShellWorkingDirectory);
-	SAY("desktop %ux%u, %u bits", freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth),
-	    freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight), S->color_depth);
+	desktop_width = freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth);
+	desktop_height = freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight);
+	S->width = (int)desktop_width;
+	S->height = (int)desktop_height;
+	active = true;
+	SAY("desktop %ux%u, %u bits", desktop_width, desktop_height, S->color_depth);
 
 	if (clipboard.id == 0 && dynamic.id == 0) { // first time in this connection
 		find_channel(s, &clipboard);
@@ -410,8 +673,8 @@ static BOOL on_activate(freerdp_peer *peer)
 		send_message(peer, &dynamic, version, sizeof(version));
 	}
 	S->activated++;
-	if (talking)
-		draw_picture(peer->context);
+	if (!S->graphics) // otherwise the graphics pipeline starts it
+		start_painting();
 	return TRUE;
 }
 
@@ -434,7 +697,7 @@ static BOOL on_mouse(rdpInput *input, UINT16 flags, UINT16 x, UINT16 y)
 		                                : "other",
 		    flags & PTR_FLAGS_DOWN ? "down" : "up", x, y);
 		if (talking && (flags & PTR_FLAGS_DOWN))
-			draw_square(input->context, x, y);
+			draw_square(input->context->peer, x, y);
 	}
 	return TRUE;
 }
@@ -443,10 +706,13 @@ static BOOL on_key(rdpInput *input, UINT16 flags, UINT8 code)
 {
 	(void)input;
 	const int full = code | (flags & KBD_FLAGS_EXTENDED);
-	if (flags & KBD_FLAGS_RELEASE)
+	if (flags & KBD_FLAGS_RELEASE) {
 		S->key_released = full;
-	else
+		S->keys_up++;
+	} else {
 		S->key = full;
+		S->keys_down++;
+	}
 	SAY("key %s 0x%03X", flags & KBD_FLAGS_RELEASE ? "up" : "down", full);
 	return TRUE;
 }
@@ -519,10 +785,28 @@ static void act_on_clipboard_wishes(freerdp_peer *peer)
 // Returns false when the connection is over.
 static bool act_on_wishes(freerdp_peer *peer, int fd)
 {
-	if (S->draw) {
+	if (S->draw && active) {
 		S->draw = 0;
-		draw_square(peer->context, 40, 60);
+		draw_square(peer, 40, 60);
 	}
+	if (S->force_width && active) {
+		const int width = S->force_width;
+		S->force_width = 0;
+		set_size(peer, (uint32_t)width, (uint32_t)S->force_height);
+	} else if (S->storm > 0 && active) {
+		S->storm--;
+		const uint32_t i = (uint32_t)S->storm;
+		set_size(peer, 400 + i * 7919 % 1500 / 2 * 2, 300 + i * 104729 % 900);
+	} else if (next_size.waiting && active && now_ms() >= next_size.due) {
+		next_size.waiting = false;
+		if (next_size.width != desktop_width || next_size.height != desktop_height)
+			set_size(peer, next_size.width, next_size.height);
+	}
+	if (S->attack && graphics_on) {
+		attack_graphics(peer, S->attack);
+		S->attack = 0;
+	}
+	go_on_painting(peer);
 	if (S->redirect) {
 		S->redirect = 0;
 		send_redirect(peer);
@@ -573,7 +857,8 @@ static void serve(int fd)
 	    !freerdp_settings_set_uint32(s, FreeRDP_ColorDepth, 32))
 		_exit(4);
 	peer->Logon = on_logon;
-	peer->PostConnect = on_yes;
+	peer->PostConnect = on_connect;
+	peer->Capabilities = on_capabilities;
 	peer->Activate = on_activate;
 	peer->ReceiveChannelData = on_channel_data;
 	rdpInput *input = peer->context->input;
@@ -581,6 +866,8 @@ static void serve(int fd)
 	input->KeyboardEvent = on_key;
 	input->UnicodeKeyboardEvent = on_unicode;
 	clipboard.id = dynamic.id = 0;
+	graphics_on = active = false;
+	painting.running = next_size.waiting = false;
 	if (!peer->Initialize(peer))
 		_exit(5);
 

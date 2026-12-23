@@ -11,6 +11,16 @@
 #define FAKE_PASSWORD "fake-password-91c2"
 #define FAKE_BUFFER (20u * 1024 * 1024)
 
+// Things only a hostile server does with the graphics pipeline.
+enum {
+	FAKE_ATTACK_NONE,
+	FAKE_ATTACK_HUGE_SURFACE,
+	FAKE_ATTACK_MANY_LARGE_SURFACES,
+	FAKE_ATTACK_MANY_TINY_SURFACES,
+	FAKE_ATTACK_SAME_SURFACE_AGAIN,
+	FAKE_ATTACK_FULL_CACHE,
+};
+
 enum { FAKE_END_NONE, FAKE_END_RESET, FAKE_END_CLOSE, FAKE_END_LOGOFF, FAKE_END_OTHER_USER };
 
 typedef struct {
@@ -21,6 +31,19 @@ typedef struct {
 	atomic_int certificate;         // 0 or 1, for the next connection
 	atomic_int no_restricted_admin; // 1 = do not offer it
 	atomic_int draw, redirect, end; // set to act once; `end` is FAKE_END_*
+
+	// Picture and size, for the next connection:
+	atomic_int no_display_control;
+	atomic_int graphics;                    // use the graphics pipeline, as Windows does
+	atomic_int first_width, first_height;   // desktop size, whatever the client asked for
+	// at any time:
+	atomic_int paint;        // 1 = fill the desktop at the start and after every new size
+	atomic_int paint_ms;     // spread over this time
+	atomic_int resize_delay; // milliseconds until a size request is answered
+	atomic_int ignore_sizes; // drop this many size requests
+	atomic_int force_width, force_height; // set the width last: change the size unasked, once
+	atomic_int storm;        // change the size unasked this many times in a row
+	atomic_int attack;       // FAKE_ATTACK_*
 
 	// Clipboard: fill the buffer and length, then set the flag; it returns to 0 when done.
 	atomic_int offer;        // announce `text` as the server's text (UTF-16 bytes)
@@ -34,7 +57,11 @@ typedef struct {
 	// What happened.
 	atomic_int connections, logins, activated, disconnected;
 	atomic_int mouse_x, mouse_y, wheel, key, key_released, unicode;
+	atomic_int keys_down, keys_up;
 	atomic_int asked_width, asked_height, asked_scale; // size the client asked for
+	atomic_int size_requests, bad_size_requests;
+	atomic_int shortest_gap; // milliseconds between two size requests
+	atomic_int width, height, paints; // desktop now; how often it was painted to the end
 	atomic_int clipboard_joined, clipboard_ready, offers, offered_text;
 	atomic_int answers, answer_failed, file_answers, file_failed;
 	atomic_int text_requests;

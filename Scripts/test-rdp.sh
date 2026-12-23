@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests the RDP wrapper against a fake server on 127.0.0.1. Needs Scripts/build-rdp.sh first.
-# Usage: test-rdp.sh [rdp_tests | rdp_session_tests]
+# Usage: test-rdp.sh [rdp_tests | rdp_session_tests | rdp_resize_tests]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 rdp="$root/Generated/rdp"
@@ -12,8 +12,8 @@ temp="$(mktemp -d "${TMPDIR:-/tmp}/fairlead-rdp-tests.XXXXXX")"
 build() { # build <name> [more source files]
 	local name="$1"
 	shift
-	clang -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
-		-arch arm64 -mmacosx-version-min=26.0 \
+	clang -std=c11 -g -O1 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined \
+		-arch arm64 -mmacosx-version-min=26.0 -DSIZE_REPEAT_MS=900 -DSIZE_OVERTAKE_MS=400 \
 		-I "$root/Sources/FairleadRDP/include" \
 		-isystem "$rdp/include/freerdp3" -isystem "$rdp/include/winpr3" \
 		-isystem "$rdp/include" \
@@ -26,6 +26,7 @@ build() { # build <name> [more source files]
 }
 build rdp_tests &
 build rdp_session_tests "$root/Tests/RDP/fake_rdp_server.c"
+build rdp_resize_tests "$root/Tests/RDP/fake_rdp_server.c"
 wait $!
 
 # The header must also work from Swift, through the module map.
@@ -36,7 +37,7 @@ options.allow_no_nla = false' > "$temp/check.swift"
 swiftc -typecheck -module-cache-path "$temp/modules" -I "$root/Sources/FairleadRDP/include" "$temp/check.swift"
 
 result=0
-for name in ${1:-rdp_tests rdp_session_tests}; do
+for name in ${1:-rdp_tests rdp_session_tests rdp_resize_tests}; do
 	mkdir "$temp/home-$name"
 	echo "== $name"
 	RDP_TEST_HOME="$temp/home-$name" "$temp/$name" 2>"$temp/stderr" || result=1
