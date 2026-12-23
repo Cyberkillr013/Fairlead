@@ -304,7 +304,7 @@ enum DebugSnapshot {
     }
 
     /// Drops a folder and a larger file. The test script compares what the server got.
-    private static func dropFiles(_ session: RDPSession, _ wait: (String, () -> Bool) async -> Void, _ shot: (String) async -> Void) async {
+    private static func dropFiles(_ session: RDPSession, _ wait: @MainActor (String, () -> Bool) async -> Void, _ shot: @MainActor (String) async -> Void) async {
         let place = FileManager.default.temporaryDirectory.appending(path: "fairlead-drop-\(UUID())")
         defer { try? FileManager.default.removeItem(at: place) }
         let folder = place.appending(path: "Projekt Übersicht"), big = place.appending(path: "big.bin")
@@ -356,12 +356,12 @@ enum DebugSnapshot {
 
     /// Tests must not get in the way of whoever is using this Mac: no Dock icon, and every
     /// window is fully transparent and lets clicks through. The images still show them.
+    private static func hideWindows() { for window in NSApp.windows { window.alphaValue = 0; window.ignoresMouseEvents = true } }
     private static func stayInvisible() {
         NSApp.setActivationPolicy(.accessory)
-        @MainActor @Sendable func hide() { for window in NSApp.windows { window.alphaValue = 0; window.ignoresMouseEvents = true } }
-        hide()
+        hideWindows()
         for name in [NSWindow.didUpdateNotification, NSWindow.willBeginSheetNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { hide() } }
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { hideWindows() } }
         }
     }
 
