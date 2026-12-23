@@ -211,7 +211,7 @@ struct ForgetKeyDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Forget the host key of \(item.name)?").font(.title3.bold())
+            Text("Forget the \(item.kind == .rdp ? "certificate" : "host key") of \(item.name)?").font(.title3.bold())
             Text("Fairlead will treat this server as unknown and ask you to check its fingerprint next time. Do this only if you know why it changed.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Type \(item.name) to confirm", text: $typed).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -220,7 +220,7 @@ struct ForgetKeyDialog: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Forget", role: .destructive) {
-                    do { try model.forgetKey(of: item); dismiss() } catch { problem = userMessage(error) }
+                    do { try model.forgetIdentity(of: item); dismiss() } catch { problem = userMessage(error) }
                 }
                 .disabled(typed != item.name)
             }

@@ -111,7 +111,7 @@ enum DebugSnapshot {
 
         // Same address, another key: pretend the approved one was different.
         guard let other = ProcessInfo.processInfo.environment["SNAPSHOT_OTHER_KEY"].flatMap(parsePresentedKey) else { return }
-        try? model.forgetKey(of: item)
+        try? model.forgetIdentity(of: item)
         try? model.trustForSnapshot(item, other)
         session.start()
         await wait("changed key is blocked") { if case .changedKey = session.phase { true } else { false } }

@@ -154,6 +154,7 @@ struct CertificateDialog: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 5) {
                 fact("Issued to", c.issuedTo)
                 fact("Issued by", c.issuedBy)
+                if !c.names.isEmpty { fact("For", c.names) }
                 if !c.validity.isEmpty { fact("Valid", c.validity) }
                 fact("Name", c.nameMatches ? "Matches the host you entered" : "Doesn't match the host you entered", warning: !c.nameMatches)
                 ForEach(c.reasons, id: \.self) { fact("Note", $0, warning: true) }

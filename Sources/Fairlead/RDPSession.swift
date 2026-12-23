@@ -17,12 +17,13 @@ final class RDPSession: Identifiable {
 
     let id: String, name: String
     var options: RDPOptions
+    var onTrust: () -> Void = {}
     let screen = RDPScreen()
     private(set) var phase = Phase.connecting
     private(set) var trustedOnce = false
     private(set) var hasException: Bool
 
-    private let certificates: any CertificateRules
+    private let certificates: Result<CertificateStore, any Error>
     private let savedPassword: () throws -> String?
     private let savePassword: ((String) throws -> Void)?
     private let maxReconnects: Int
@@ -37,7 +38,7 @@ final class RDPSession: Identifiable {
     /// Goes up with every connection, so late events from an earlier one are ignored.
     private var attempt = 0
 
-    init(id: String, name: String, options: RDPOptions, certificates: any CertificateRules, maxReconnects: Int = 5,
+    init(id: String, name: String, options: RDPOptions, certificates: Result<CertificateStore, any Error>, maxReconnects: Int = 5,
          savedPassword: @escaping () throws -> String?, savePassword: ((String) throws -> Void)?) {
         self.id = id; self.name = name; self.options = options; self.certificates = certificates
         self.maxReconnects = maxReconnects; self.savedPassword = savedPassword; self.savePassword = savePassword
@@ -95,39 +96,51 @@ final class RDPSession: Identifiable {
     /// Runs before the username or password is sent. Anything but a clear yes refuses.
     private func judge(_ question: RDPCertificateQuestion, attempt current: Int) async -> Bool {
         guard current == attempt else { return false }
-        if let acceptedOnce { return acceptedOnce == question.der || block(question) }
-        switch certificates.verdict(for: question) {
-        case .trusted: return true
-        case .refused(let reason):
-            phase = .ended(title: "Not connected", detail: reason)
+        let host = options.host, port = options.port, store = certificates
+        if let acceptedOnce {
+            if acceptedOnce == question.der { return true }
+            // "Connect once" covers one certificate. Another one after a reconnect is a change.
+            if let old = parseCertificate(der: acceptedOnce), let new = parseCertificate(der: question.der) {
+                phase = .changedCertificate(approved: CertificateDetails(old), presented: CertificateDetails(new))
+            } else {
+                phase = .ended(title: "Blocked", detail: "The server's certificate has changed.")
+            }
             return false
-        case .changed(let approved, let presented):
-            phase = .changedCertificate(approved: approved, presented: presented)
+        }
+        let answer = await Task.detached {
+            CertificateCheck.judge(der: question.der, host: host, port: port, flags: question.flags, store: store)
+        }.value
+        guard current == attempt else { return false }
+        switch answer {
+        case .accept: return true
+        case .refuse(let message):
+            phase = .ended(title: "Not connected", detail: message)
             return false
-        case .unknown(let details):
-            phase = .unknownCertificate(details)
+        case .changed(let shown, let approved):
+            phase = .changedCertificate(approved: CertificateDetails(approved), presented: CertificateDetails(shown))
+            return false
+        case .ask(let shown, let reasons):
+            refuseCertificate()
+            phase = .unknownCertificate(CertificateDetails(shown, reasons: reasons))
             pending = question
             return await withCheckedContinuation { certificateAnswer = $0 }
         }
     }
     private var pending: RDPCertificateQuestion?
 
-    /// "Connect once" covers one certificate. Another one after a reconnect is a change.
-    private func block(_ question: RDPCertificateQuestion) -> Bool {
-        if let acceptedOnce, let old = certificates.details(of: acceptedOnce, for: question), let new = certificates.details(of: question.der, for: question) {
-            phase = .changedCertificate(approved: old, presented: new)
-        } else {
-            phase = .ended(title: "Blocked", detail: "The server's certificate has changed.")
-        }
-        return false
-    }
-
     func trust(remember: Bool) {
         guard case .unknownCertificate = phase, let question = pending, let answer = certificateAnswer else { return }
         certificateAnswer = nil
         pending = nil
         do {
-            if remember { try certificates.approve(question) } else { acceptedOnce = question.der; trustedOnce = true }
+            if remember {
+                guard let certificate = parseCertificate(der: question.der) else { throw ConnectionProblem(message: "The server's certificate can't be read.") }
+                try certificates.get().trust(host: options.host, port: options.port, certificate: certificate)
+                onTrust()
+            } else {
+                acceptedOnce = question.der
+                trustedOnce = true
+            }
             phase = .connecting
             answer.resume(returning: true)
         } catch {
@@ -223,31 +236,39 @@ final class RDPSession: Identifiable {
     var isLive: Bool { switch phase { case .connected, .reconnecting: true; default: false } }
 }
 
-/// What the dialogs show about a certificate. All text is already safe to display.
+/// What the dialogs show about a certificate. The core has made all text safe to display.
 struct CertificateDetails: Equatable {
-    var fingerprint: String
-    var issuedTo: String, issuedBy: String
-    var validity = ""
+    let fingerprint: String, issuedTo: String, issuedBy: String
+    var validity = "", names = ""
     var nameMatches = true
     /// Why macOS doesn't trust it by itself.
     var reasons: [String] = []
     var approvedOn: Date?
-}
 
-enum CertificateVerdict {
-    case trusted, unknown(CertificateDetails), changed(approved: CertificateDetails, presented: CertificateDetails), refused(String)
-}
+    init(_ c: ServerCertificate, reasons: [CertificateReason] = []) {
+        func day(_ ms: UInt64) -> String { Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .long, time: .omitted) }
+        fingerprint = certificateFingerprint(sha256: c.sha256)
+        issuedTo = c.subject.isEmpty ? "Nobody in particular" : c.subject
+        issuedBy = c.issuer.isEmpty ? "Unknown" : c.issuer
+        validity = "\(day(c.notBeforeMs)) to \(day(c.notAfterMs))"
+        names = c.names.joined(separator: ", ")
+        nameMatches = !reasons.contains(.hostMismatch)
+        self.reasons = reasons.compactMap {
+            switch $0 {
+            case .hostMismatch: nil // has its own line
+            case .expired: "It has expired"
+            case .notYetValid: "It isn't valid yet"
+            case .selfSigned: "The server signed it itself. That is common for Windows, so only the fingerprint proves it's the right one"
+            case .notTrustedBySystem: reasons.contains(.selfSigned) ? nil : "No authority your Mac trusts vouches for it"
+            case .other: "It has a problem Fairlead doesn't know"
+            }
+        }
+    }
 
-@MainActor
-protocol CertificateRules {
-    func verdict(for question: RDPCertificateQuestion) -> CertificateVerdict
-    func approve(_ question: RDPCertificateQuestion) throws
-    func details(of der: Data, for question: RDPCertificateQuestion) -> CertificateDetails?
-}
-
-/// Until the real rules are connected, no certificate is good enough.
-struct RefuseAllCertificates: CertificateRules {
-    func verdict(for question: RDPCertificateQuestion) -> CertificateVerdict { .refused("Certificate checks aren't available in this build.") }
-    func approve(_ question: RDPCertificateQuestion) throws { throw ConnectionProblem(message: "Certificate checks aren't available in this build.") }
-    func details(of der: Data, for question: RDPCertificateQuestion) -> CertificateDetails? { nil }
+    init(_ c: ApprovedCertificate) {
+        fingerprint = certificateFingerprint(sha256: c.sha256)
+        issuedTo = c.subject
+        issuedBy = c.issuer
+        approvedOn = Date(timeIntervalSince1970: Double(c.sinceMs) / 1000)
+    }
 }
