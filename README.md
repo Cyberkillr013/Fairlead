@@ -22,6 +22,7 @@ Fairlead is free and open source. It isn't affiliated with mRemoteNG, FreeRDP or
 - Connections through other SSH servers, also for RDP
 - The remote desktop follows the window while you resize it
 - A dropped session shows why, and Fairlead tries to bring it back for a minute (you can change that)
+- Drop files and folders onto a remote desktop to copy them there, or copy them in Finder and press ⌘V
 - RDP: a shared text clipboard, plus sound, microphone, printers and smart cards if you turn them on
 - Automatic backups of your connection list, with a preview before restoring
 - External tools that run before, after or for a connection
@@ -101,6 +102,8 @@ Things you should know:
 - The text clipboard is shared with a remote desktop by default. When you click or type in one, it
   gets the text you copied last, unless a password manager marked it as secret. You can turn this
   off for a connection or a whole folder.
+- Files leave your Mac only when you drop or paste them. The remote computer can then read exactly
+  those until the copy is done. Links inside a folder are left out.
 - A server certificate that your Mac already trusts is accepted without a question, also one that
   your company installed.
 - Someone who controls your unlocked Mac account can use what you can use.
@@ -113,7 +116,10 @@ How to report a security problem: [SECURITY.md](SECURITY.md).
 - RD Gateway, Remote Credential Guard, Kerberos sign-in and server farms behind a connection broker
   aren't supported. Fairlead refuses such connections rather than making them in a weaker way.
 - Accounts that forbid NTLM, such as members of "Protected Users", can't sign in over RDP.
-- The RDP clipboard carries text only, no files or pictures.
+- Files go from the Mac to a remote desktop, not the other way round. The clipboard carries no
+  pictures. Files can't be dropped onto SSH sessions yet.
+- Dropping files clicks where you let go and pastes there, so drop them on an open folder or the
+  desktop. If the remote computer doesn't allow a shared clipboard, it doesn't work.
 - No VNC, SFTP, Telnet or web connections.
 - No automatic updates. Look at the Releases page now and then.
 
