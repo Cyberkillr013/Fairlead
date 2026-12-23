@@ -25,7 +25,8 @@ OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-$OPENS
 
 DEPLOYMENT_TARGET=26.0
 # Both libraries look for configuration files here. /var/empty is owned by root and stays
-# empty, so there is never anything to find.
+# empty, so there is never anything to find. It is also the install prefix the libraries
+# are told, so that no path from the building Mac ends up in them.
 NO_CONFIG_DIR=/var/empty/fairlead-rdp
 
 script="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -60,7 +61,7 @@ jobs="${FAIRLEAD_RDP_JOBS:-$(( $(sysctl -n hw.ncpu) - 2 ))}"
 [ "$jobs" -ge 1 ] || jobs=1
 
 # Nothing from the caller's environment may change the result.
-unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS OBJCFLAGS CC CXX CPATH C_INCLUDE_PATH LIBRARY_PATH
+unset CCC_OVERRIDE_OPTIONS CFLAGS CPPFLAGS CXXFLAGS LDFLAGS OBJCFLAGS CC CXX CPATH C_INCLUDE_PATH LIBRARY_PATH
 unset MAKEFLAGS CMAKE_PREFIX_PATH PKG_CONFIG_PATH OPENSSL_CONF OPENSSL_ROOT_DIR
 export SOURCE_DATE_EPOCH=1766016000 ZERO_AR_DATE=1 LC_ALL=C
 
@@ -146,7 +147,10 @@ HEADER
 hardening="-fstack-protector-strong -D_FORTIFY_SOURCE=2 -ftrivial-auto-var-init=zero"
 hardening="$hardening -fvisibility=hidden -fno-common -Wformat -Werror=format-security"
 common="-O2 -arch arm64 -mmacosx-version-min=$DEPLOYMENT_TARGET $hardening"
-common="$common -ffile-prefix-map=$work=/fairlead -include $work/fairlead_confine.h"
+# Both libraries keep a copy of their compiler flags as text. The flags that contain a path
+# are therefore given to clang through its environment ("#" stops it from announcing them).
+# The nm check at the end notices if they were not used.
+export CCC_OVERRIDE_OPTIONS="# +-ffile-prefix-map=$work=/fairlead +-include +$work/fairlead_confine.h"
 
 run() { # run <log name> <command...>
 	local step="$1" log="$work/$1.log"
@@ -165,10 +169,11 @@ run openssl-configure /usr/bin/perl Configure darwin64-arm64-cc \
 	no-shared no-module no-dso no-engine no-legacy no-autoload-config \
 	no-apps no-docs no-tests no-quic no-comp no-ssl3 no-srp no-srtp no-psk no-cms no-cmp \
 	no-ts no-ct no-ocsp no-http no-gost no-ui-console no-ssl-trace \
-	--prefix="$work/stage" --libdir=lib --openssldir="$NO_CONFIG_DIR" \
+	--prefix="$NO_CONFIG_DIR" --libdir=lib --openssldir="$NO_CONFIG_DIR" \
 	CFLAGS="$common"
 run openssl-build make -j"$jobs" build_libs
-run openssl-install make install_dev
+run openssl-install make install_dev DESTDIR="$work/stage"
+installed="$work/stage$NO_CONFIG_DIR"
 
 echo "Building FreeRDP $FREERDP_VERSION"
 # WITH_UNICODE_BUILTIN: otherwise text, also the password, is converted through NSString,
@@ -197,11 +202,11 @@ run freerdp-configure "$cmake" -G "Unix Makefiles" -S "$work/src-freerdp" -B "$w
 	-DCMAKE_C_FLAGS="$common -DFAIRLEAD_FREERDP" \
 	-DCMAKE_CXX_FLAGS="$common -DFAIRLEAD_FREERDP" \
 	-DCMAKE_OBJC_FLAGS="$common -DFAIRLEAD_FREERDP" \
-	-DCMAKE_INSTALL_PREFIX="$work/stage" -DCMAKE_INSTALL_LIBDIR=lib \
+	-DCMAKE_INSTALL_PREFIX="$NO_CONFIG_DIR" -DCMAKE_INSTALL_LIBDIR=lib \
 	-DCMAKE_INSTALL_SYSCONFDIR="$NO_CONFIG_DIR" \
 	-DCMAKE_FIND_FRAMEWORK=LAST -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF \
 	-DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local;/opt/local" \
-	-DOPENSSL_ROOT_DIR="$work/stage" -DOPENSSL_USE_STATIC_LIBS=ON \
+	-DOPENSSL_ROOT_DIR="$installed" -DOPENSSL_USE_STATIC_LIBS=ON \
 	-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
 	-DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DWITH_LIBRARY_VERSIONING=ON \
 	-DWITH_CLIENT_COMMON=ON -DWITH_CLIENT=OFF -DWITH_CLIENT_SDL=OFF -DWITH_X11=OFF \
@@ -220,15 +225,26 @@ run freerdp-configure "$cmake" -G "Unix Makefiles" -S "$work/src-freerdp" -B "$w
 	-DWITH_UNICODE_BUILTIN=ON \
 	-DWITH_CCACHE=OFF -DWITH_CLANG_FORMAT=OFF -DCMAKE_VERBOSE_MAKEFILE=OFF
 run freerdp-build "$cmake" --build "$work/build-freerdp" --parallel "$jobs"
-run freerdp-install "$cmake" --install "$work/build-freerdp"
+run freerdp-install env DESTDIR="$work/stage" "$cmake" --install "$work/build-freerdp"
 
 stage="$work/result"
 mkdir -p "$stage/lib"
-cp "$work/stage/lib/"*.a "$stage/lib/"
-cp -R "$work/stage/include" "$stage/include"
+cp "$installed/lib/"*.a "$stage/lib/"
+cp -R "$installed/include" "$stage/include"
 mkdir "$stage/licenses"
 cp "$work/src-openssl/LICENSE.txt" "$stage/licenses/OpenSSL.txt"
 cp "$work/src-freerdp/LICENSE" "$stage/licenses/FreeRDP.txt"
+# A few FreeRDP and WinPR files come from elsewhere and ask that their notice is kept.
+for file in winpr/libwinpr/crt/unicode_builtin.c include/freerdp/codec/region.h \
+	winpr/libwinpr/crypto/md4.h winpr/libwinpr/crypto/md5.h; do
+	printf '== %s ==\n\n' "$file"
+	# The first comment block of the file.
+	awk '/^\/\*/ { on = 1 } on { print } on && /\*\// { exit }' "$work/src-freerdp/$file"
+	echo
+done > "$stage/licenses/FreeRDP-notices.txt"
+for words in 'Unicode, Inc. hereby grants' 'Thincast Technologies' 'MD4 Message-Digest' 'MD5 Message-Digest'; do
+	grep -qF "$words" "$stage/licenses/FreeRDP-notices.txt" || { echo "A notice is missing: $words" >&2; exit 1; }
+done
 printf 'OpenSSL %s\nFreeRDP %s\n' "$OPENSSL_VERSION" "$FREERDP_VERSION" > "$stage/versions.txt"
 echo "$key" > "$stage/stamp"
 
@@ -240,6 +256,14 @@ for lib in "$stage"/lib/*.a; do
 	found="$(nm -A "$lib" 2>/dev/null | grep -cE ' U _(getenv|secure_getenv|dlopen|popen|system)$' || true)"
 	if [ "$found" -gt "$allowed" ]; then
 		echo "$(basename "$lib") still reads the environment or loads code from disk" >&2
+		exit 1
+	fi
+done
+
+# No path from this Mac may be left in the libraries.
+for lib in "$stage"/lib/*.a; do
+	if strings -a - "$lib" | grep -F -e "$work" -e "$HOME"; then
+		echo "$(basename "$lib") contains paths from this Mac" >&2
 		exit 1
 	fi
 done
