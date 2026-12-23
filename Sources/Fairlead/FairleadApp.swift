@@ -60,7 +60,7 @@ struct LaunchProblem: View {
             if launch.canSetAside { Text("Fairlead hasn't changed the file. You can keep it aside for repair and start with an empty list.") }
         } actions: {
             if launch.canSetAside { Button("Set Aside and Start Empty") { launch.setAsideAndStartEmpty() } }
-            Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
         }
         .frame(minWidth: 520, minHeight: 360)
         .background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()

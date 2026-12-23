@@ -31,7 +31,7 @@ struct MainView: View {
         .modifier(ConfirmClosingAlert(model: model))
         .sheet(item: $model.forgetting) { ForgetKeyDialog(item: $0) }
         .sheet(item: Binding(get: { model.hostKeyRequest }, set: { _ in })) {
-            HostKeyDialog(session: $0)
+            HostKeyDialog(session: $0.asker)
         }
         .sheet(item: Binding(get: { model.certificateRequest }, set: { _ in })) { CertificateDialog(session: $0) }
         .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(

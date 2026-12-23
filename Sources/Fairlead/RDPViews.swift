@@ -15,6 +15,12 @@ struct RDPSessionView: View {
     }
 
     @ViewBuilder private var overlay: some View {
+        if let guide = session.guide, let question = guide.question {
+            dimmed { EmptyView() }.overlay { PasswordPrompt(session: guide, question: question).id(question.id) }
+        } else { state }
+    }
+
+    @ViewBuilder private var state: some View {
         switch session.phase {
         case .needsPassword(let wrong): SignInPrompt(session: session, wrong: wrong).id(wrong)
         case .connecting, .unknownCertificate:
@@ -62,7 +68,7 @@ struct RDPSessionView: View {
             ("exclamationmark.triangle.fill", "Connected with a security exception: " + [
                 session.options.allowWithoutNLA ? "NLA isn't required" : nil, session.options.allowTLS10 ? "TLS 1.0 is allowed" : nil,
             ].compactMap(\.self).joined(separator: ", "), warn)
-        case .connected where session.trustedOnce: ("lock.open", "Connected, certificate trusted for this session only", warn)
+        case .connected where session.trustedOnce || session.guide?.trustedOnce == true: ("lock.open", "Connected, certificate trusted for this session only", warn)
         case .connected: ("lock.fill", "Connected, encrypted, certificate trusted", good)
         case .needsPassword: ("key", "Waiting for your password", calm)
         case .connecting: ("ellipsis.circle", "Connecting", calm)
@@ -97,13 +103,13 @@ struct SignInPrompt: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { session.giveUp() }.keyboardShortcut(.cancelAction)
-                Button("Connect", action: go).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(username.isEmpty || password.isEmpty)
+                Button("Connect", action: go).buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction).disabled(username.isEmpty || password.isEmpty)
             }
         }
         .textFieldStyle(.roundedBorder).controlSize(.large)
         .padding(20).frame(width: 380)
         .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 18))
-        .shadow(radius: 30, y: 10).tint(.accentFill)
+        .shadow(radius: 30, y: 10).tint(.accentTeal)
         .onAppear { focus = username.isEmpty ? .username : .password }
     }
 
@@ -129,7 +135,7 @@ struct CertificateDialog: View {
             default: Color.clear.frame(width: 1, height: 1)
             }
         }
-        .padding(24).tint(.accentFill)
+        .padding(24).tint(.accentTeal)
         .interactiveDismissDisabled().onExitCommand { session.dismissCertificate() }
     }
 
@@ -165,7 +171,7 @@ struct CertificateDialog: View {
                 Button("Trust and Connect") { session.trust(remember: true) }
                 Button("Connect Once") { session.trust(remember: false) }
                 Spacer()
-                Button("Don't Connect") { session.dismissCertificate() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Don't Connect") { session.dismissCertificate() }.buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
         }
@@ -186,7 +192,7 @@ struct CertificateDialog: View {
             HStack {
                 Button("Show in Properties") { model.reveal(session.id); session.dismissCertificate() }.disabled(model.library[session.id] == nil)
                 Spacer()
-                Button("Close") { session.dismissCertificate() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Close") { session.dismissCertificate() }.buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
         }

@@ -55,7 +55,7 @@ struct ImportView: View {
             }
             .controlSize(.large)
         }
-        .padding(22).frame(width: 720).tint(.accentFill)
+        .padding(22).frame(width: 720).tint(.accentTeal)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.xml, .data]) { result in
             if case .success(let url) = result { open(url) }
         }
@@ -65,7 +65,7 @@ struct ImportView: View {
     }
 
     private func primary(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(title, action: action).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+        Button(title, action: action).buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
     }
 
     private var subtitle: String {

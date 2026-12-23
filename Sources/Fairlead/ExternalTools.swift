@@ -61,7 +61,7 @@ struct ToolGateView: View {
                 Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440).textSelection(.enabled)
                 HStack {
                     Button("Close") { model.closeSession(item.id) }
-                    Button("Try Again") { model.connect(item.id) }.buttonStyle(.borderedProminent).tint(.accentFill)
+                    Button("Try Again") { model.connect(item.id) }.buttonStyle(.borderedProminent).tint(.accentFill).tint(.accentTeal)
                 }
             }
         }
@@ -180,11 +180,11 @@ struct ToolEditor: View {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: save).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(.accentFill)
             }
             .controlSize(.large).padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 520).tint(.accentFill)
+        .frame(width: 520).tint(.accentTeal)
     }
 
     private func path(_ path: String, empty: String) -> some View {

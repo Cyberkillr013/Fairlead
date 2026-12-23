@@ -10,7 +10,19 @@ public struct RDPOptions: Sendable {
     public var timeoutSeconds: UInt32 = 30
     /// Security exceptions, per connection.
     public var allowWithoutNLA = false, allowTLS10 = false
+    /// Stronger than the defaults. A server that can't do it is refused.
+    public var requiresTLS13 = false, restrictedAdmin = false
     public var playsSound = false, sharesPrinters = false, sharesSmartCards = false
+    public var playsSoundOnServer = false, sharesMicrophone = false, sharesClipboard = false
+    /// 0 high, 1 medium, 2 by connection speed.
+    public var soundQuality: UInt32 = 2
+    public var colorDepth: UInt32 = 32, networkType: UInt32 = 6
+    public var showsWallpaper = true, showsThemes = true, smoothsFonts = true, cachesBitmaps = true
+    public var composesDesktop = false, dragsWindows = false, animatesMenus = false
+    public var isAdminSession = false
+    public var loadBalanceInfo = "", startProgram = "", startFolder = ""
+    /// A Unix socket that leads to the server. Host and port stay those of the server.
+    public var socket: String?
 
     public init(host: String, port: UInt16) { self.host = host; self.port = port }
 }
@@ -45,12 +57,15 @@ public struct RDPEvents: Sendable {
     /// The picture changed; read it from `RDPConnection.picture`.
     public var pictureChanged: @Sendable () -> Void
     public var cursor: @Sendable (RDPCursor) -> Void
+    /// The server's clipboard has new text.
+    public var clipboard: @Sendable (String) -> Void
 
     public init(certificate: @escaping @Sendable (RDPCertificateQuestion) async -> Bool, signingIn: @escaping @Sendable () -> Void,
                 connected: @escaping @Sendable () -> Void, closed: @escaping @Sendable (RDPProblem) -> Void,
-                pictureChanged: @escaping @Sendable () -> Void, cursor: @escaping @Sendable (RDPCursor) -> Void) {
+                pictureChanged: @escaping @Sendable () -> Void, cursor: @escaping @Sendable (RDPCursor) -> Void,
+                clipboard: @escaping @Sendable (String) -> Void = { _ in }) {
         self.certificate = certificate; self.signingIn = signingIn; self.connected = connected
-        self.closed = closed; self.pictureChanged = pictureChanged; self.cursor = cursor
+        self.closed = closed; self.pictureChanged = pictureChanged; self.cursor = cursor; self.clipboard = clipboard
     }
 }
 
@@ -144,23 +159,43 @@ public final class RDPConnection: @unchecked Sendable {
             }
         }
 
+        callbacks.clipboard = { context, text, units in
+            guard let context, let text else { return }
+            RDPConnection.from(context).events.clipboard(String(decoding: UnsafeBufferPointer(start: text, count: units), as: UTF16.self))
+        }
+
         var error = FAIRLEAD_RDP_OK
         let context = Unmanaged.passUnretained(self).toOpaque()
-        rdp = options.host.withCString { host in
-            options.username.withCString { username in
-                options.domain.withCString { domain in
-                    var o = fairlead_rdp_options()
-                    o.host = host; o.port = options.port; o.username = username
-                    o.domain = options.domain.isEmpty ? nil : domain
-                    o.width = options.width; o.height = options.height; o.scale_percent = options.scalePercent
-                    o.keyboard_layout = options.keyboardLayout
-                    o.connect_timeout_ms = options.timeoutSeconds * 1000
-                    o.allow_no_nla = options.allowWithoutNLA; o.allow_tls10 = options.allowTLS10
-                    o.play_audio = options.playsSound; o.share_printers = options.sharesPrinters; o.share_smartcards = options.sharesSmartCards
-                    return fairlead_rdp_create(&o, &callbacks, context, &error)
-                }
-            }
+        var o = fairlead_rdp_options()
+        // The C side copies every string before `create` returns.
+        var strings: [UnsafeMutablePointer<CChar>] = []
+        defer { strings.forEach { free($0) } }
+        func c(_ text: String?) -> UnsafePointer<CChar>? {
+            guard let text, !text.isEmpty, let copy = strdup(text) else { return nil }
+            strings.append(copy)
+            return UnsafePointer(copy)
         }
+        o.host = c(options.host); o.port = options.port
+        o.username = c(options.username); o.domain = c(options.domain)
+        o.connect_path = c(options.socket)
+        // A path that got lost on the way must not turn into a direct connection.
+        if options.socket != nil, o.connect_path == nil { throw RDPProblem(FAIRLEAD_RDP_ERROR_INVALID_ARGUMENT, "") }
+        o.width = options.width; o.height = options.height; o.scale_percent = options.scalePercent
+        o.keyboard_layout = options.keyboardLayout
+        o.connect_timeout_ms = options.timeoutSeconds * 1000
+        o.allow_no_nla = options.allowWithoutNLA; o.allow_tls10 = options.allowTLS10
+        o.require_tls13 = options.requiresTLS13; o.restricted_admin = options.restrictedAdmin
+        o.play_audio = options.playsSound; o.play_audio_on_server = options.playsSoundOnServer; o.audio_quality = options.soundQuality
+        o.share_microphone = options.sharesMicrophone; o.share_clipboard = options.sharesClipboard
+        o.share_printers = options.sharesPrinters; o.share_smartcards = options.sharesSmartCards
+        o.color_depth = options.colorDepth; o.network_type = options.networkType
+        o.disable_wallpaper = !options.showsWallpaper; o.disable_themes = !options.showsThemes
+        o.disable_font_smoothing = !options.smoothsFonts; o.disable_bitmap_cache = !options.cachesBitmaps
+        o.enable_desktop_composition = options.composesDesktop; o.enable_full_window_drag = options.dragsWindows
+        o.enable_menu_animations = options.animatesMenus
+        o.admin_session = options.isAdminSession; o.load_balance_info = c(options.loadBalanceInfo)
+        o.start_program = c(options.startProgram); o.start_folder = c(options.startFolder)
+        rdp = fairlead_rdp_create(&o, &callbacks, context, &error)
         if rdp == nil { throw RDPProblem(error, "") }
     }
 
@@ -230,6 +265,11 @@ public final class RDPConnection: @unchecked Sendable {
     }
     public func focus(capsLock: Bool) { fairlead_rdp_focus(rdp, capsLock, true) }
     public func requestSize(width: UInt32, height: UInt32, scalePercent: UInt32) { fairlead_rdp_request_size(rdp, width, height, scalePercent) }
+    /// Offers the Mac's text to the server. Nothing else of the clipboard ever goes there.
+    public func setClipboard(_ text: String) {
+        let units = Array(text.utf16)
+        _ = units.withUnsafeBufferPointer { fairlead_rdp_set_clipboard(rdp, $0.baseAddress, $0.count) }
+    }
     public static func scancode(forMacKey key: UInt16) -> UInt16 { fairlead_rdp_scancode_for_mac_key(key) }
 }
 

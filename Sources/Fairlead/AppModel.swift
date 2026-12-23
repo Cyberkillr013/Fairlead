@@ -163,16 +163,18 @@ final class AppModel {
     private func makeRDPSession(_ item: Item) throws -> RDPSession {
         let id = item.id, isSaved = library[id] != nil
         let settings = try connectionSettings(item)
-        guard (settings[.tunnel] ?? "").isEmpty else {
-            throw ConnectionProblem(message: "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
-        }
+        let route = try library.route(through: settings[.tunnel], for: item.name)
         guard ["", "never"].contains(settings[.gatewayUsage] ?? "") else {
             // Never connect directly instead: that could be another machine entirely.
             throw ConnectionProblem(message: "\(item.name) is set to use a gateway. Fairlead can't do that yet.")
         }
         // A stricter setting that can't be kept must stop the connection, not be ignored.
-        guard item.minTls != .tls13, ["", "off"].contains(settings[.credentialProtection] ?? "") else {
-            throw ConnectionProblem(message: "\(item.name) asks for \(item.minTls == .tls13 ? "TLS 1.3 only" : "credential protection"), which Fairlead can't enforce yet.")
+        let protection = settings[.credentialProtection] ?? "off"
+        guard protection != "remote_guard" else {
+            throw ConnectionProblem(message: "\(item.name) asks for Remote Credential Guard, which only works on Windows. Restricted Admin is possible.")
+        }
+        guard protection == "off" || item.nlaRequired else {
+            throw ConnectionProblem(message: "\(item.name) asks for Restricted Admin, which needs Network Level Authentication. Turn that on under Edit, Security.")
         }
         var options = RDPOptions(host: item.host, port: item.port)
         options.username = settings[.username] ?? ""
@@ -180,11 +182,33 @@ final class AppModel {
         options.timeoutSeconds = UInt32(clamping: Setting.connectionTimeout.value)
         options.allowWithoutNLA = !item.nlaRequired
         options.allowTLS10 = item.minTls == .tls10
+        options.requiresTLS13 = item.minTls == .tls13
+        options.restrictedAdmin = protection == "restricted_admin"
+        func isOn(_ field: Field) -> Bool { settings[field] == "on" }
         options.playsSound = settings[.sound] == "local"
+        options.playsSoundOnServer = settings[.sound] == "remote"
+        options.soundQuality = ["high": 0, "medium": 1][settings[.soundQuality] ?? ""] ?? 2
+        options.sharesMicrophone = isOn(.microphone)
+        options.sharesClipboard = isOn(.clipboard)
+        options.colorDepth = UInt32(settings[.colorDepth] ?? "") ?? 32
+        options.networkType = ["modem": 1, "broadband_low": 2, "satellite": 3, "broadband_high": 4, "wan": 5][settings[.networkType] ?? ""] ?? 6
+        options.showsWallpaper = isOn(.wallpaper)
+        options.showsThemes = isOn(.themes)
+        options.smoothsFonts = isOn(.fontSmoothing)
+        options.composesDesktop = isOn(.desktopComposition)
+        options.dragsWindows = isOn(.windowDrag)
+        options.animatesMenus = isOn(.menuAnimations)
+        options.cachesBitmaps = isOn(.bitmapCache)
+        options.isAdminSession = isOn(.console)
+        options.loadBalanceInfo = settings[.loadBalanceInfo] ?? ""
+        options.startProgram = settings[.startProgram] ?? ""
+        options.startFolder = settings[.startFolder] ?? ""
         options.sharesPrinters = settings[.printers] == "on"
         options.sharesSmartCards = settings[.smartCards] == "on"
         let session = RDPSession(
             id: id, name: item.name, options: options, certificates: certificates, maxReconnects: Setting.rdpReconnectAttempts.value,
+            guide: route.isEmpty ? nil : TunnelGuide(SSHTunnel(through: route, to: item.host, port: item.port, keys: try hostKeys.get(), helper: SSHSession.helper), to: item.name),
+            resolution: settings[.resolution] ?? "fit", idleMinutes: Int(settings[.idleTimeout] ?? "") ?? 0,
             savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
             savePassword: isSaved ? { [library] password in
                 if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
@@ -218,10 +242,12 @@ final class AppModel {
     }
 
     /// The first session that needs a decision about a host key.
-    var hostKeyRequest: SSHSession? {
-        layout.openTabs.compactMap { ssh[$0] }.first {
-            switch $0.phase { case .unknownKey, .changedKey: true; default: false }
+    var hostKeyRequest: HostKeyRequest? {
+        let askers = layout.openTabs.compactMap { id -> HostKeyRequest? in
+            let asker: (any HostKeyAsker)? = if let session = ssh[id] { session } else { rdp[id]?.guide }
+            return asker.map { HostKeyRequest(id: id, asker: $0) }
         }
+        return askers.first { $0.asker.keyState != nil }
     }
 
     /// What identifies this server, if the user approved it: a host key or a certificate.

@@ -55,7 +55,7 @@ struct SSHSessionView: View {
 }
 
 struct PasswordPrompt: View {
-    let session: SSHSession, question: SSHSession.Question
+    let session: any HostKeyAsker, question: SSHSession.Question
     @ViewState private var text = ""
     @ViewState private var save = false
     @FocusState private var focused: Bool
@@ -84,12 +84,12 @@ struct PasswordPrompt: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { session.cancelQuestion() }.keyboardShortcut(.cancelAction)
-                Button("Continue", action: send).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Continue", action: send).buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
             }
         }
         .padding(20).frame(width: 380)
         .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 18))
-        .shadow(radius: 30, y: 10).tint(.accentFill)
+        .shadow(radius: 30, y: 10).tint(.accentTeal)
         .onAppear { focused = true }
     }
 
@@ -102,19 +102,19 @@ struct PasswordPrompt: View {
 
 /// Asks about an unknown host key, or explains why a changed one is blocked.
 struct HostKeyDialog: View {
-    let session: SSHSession
+    let session: any HostKeyAsker
     @Environment(AppModel.self) private var model
     @ViewState private var copied = false
 
     var body: some View {
         Group {
-            switch session.phase {
-            case .unknownKey(let key): unknown(key)
-            case .changedKey(let trusted, let presented): changed(trusted, presented)
-            default: Color.clear.frame(width: 1, height: 1)
+            switch session.keyState {
+            case .unknown(let key): unknown(key)
+            case .changed(let trusted, let presented): changed(trusted, presented)
+            case nil: Color.clear.frame(width: 1, height: 1)
             }
         }
-        .padding(24).tint(.accentFill)
+        .padding(24).tint(.accentTeal)
         // Only the session's own state closes this, so it can't close another one's question.
         .interactiveDismissDisabled().onExitCommand { session.dismissBlocked() }
     }
@@ -148,7 +148,7 @@ struct HostKeyDialog: View {
                 Button("Trust and Connect") { session.trust(key, remember: true) }
                 Button("Connect Once") { session.trust(key, remember: false) }
                 Spacer()
-                Button("Don't Connect") { session.dismissBlocked() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Don't Connect") { session.dismissBlocked() }.buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
         }
@@ -170,7 +170,7 @@ struct HostKeyDialog: View {
             HStack {
                 Button("Show in Properties") { model.reveal(session.server.id); session.dismissBlocked() }.disabled(model.library[session.server.id] == nil)
                 Spacer()
-                Button("Close") { session.dismissBlocked() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Close") { session.dismissBlocked() }.buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
         }

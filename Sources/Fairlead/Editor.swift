@@ -51,12 +51,12 @@ struct Editor: View {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: save).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(.accentFill)
             }
             .controlSize(.large).padding(.horizontal, 22).padding(.bottom, 20)
         }
         .frame(width: 520)
-        .tint(.accentFill)
+        .tint(.accentTeal)
         #if DEBUG
         .onAppear { if let start = DebugSnapshot.editorPage { page = start } }
         #endif

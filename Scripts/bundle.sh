@@ -22,6 +22,7 @@ cp -R Generated/rdp/licenses "$app/Contents/Resources/Licenses"
 
 # Ad-hoc signature with the hardened runtime. Distribution needs a Developer ID.
 codesign --force --options runtime --sign - "$app/Contents/MacOS/fairlead-askpass"
-codesign --force --options runtime --sign - "$app"
+# The entitlement lets macOS ask for the microphone; it doesn't grant it.
+codesign --force --options runtime --entitlements Resources/Fairlead.entitlements --sign - "$app"
 codesign --verify --strict "$app"
 echo "Built $app"

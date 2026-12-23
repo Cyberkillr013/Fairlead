@@ -21,7 +21,7 @@ final class SSHSession: Identifiable {
         let canSave: Bool
         /// The answer, or `nil` to refuse, and whether to save it. Belongs to the
         /// server that asked, so the answer can't end up at another one.
-        fileprivate let answer: (String?, Bool) -> Void
+        let answer: (String?, Bool) -> Void
     }
 
     /// A server that a question or a host key is about.

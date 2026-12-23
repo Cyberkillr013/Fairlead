@@ -14,13 +14,23 @@ final class RDPScreen {
     var onResize: (Size) -> Void = { _ in }
     private var resizeTask: Task<Void, Never>?
     private var requested: Size?
+    private var fixed: Size?, scalesOnly = false
 
     init() {
         view.onLayout = { [weak self] in self?.layoutChanged() }
     }
 
+    /// - Parameter value: of `Field.resolution`.
+    func setResolution(_ value: String) {
+        let parts = value.split(separator: "x").compactMap { UInt32($0) }
+        if parts.count == 2 { fixed = Size(width: parts[0] & ~1, height: parts[1], scale: 100) }
+        scalesOnly = value == "smart"
+    }
+
     /// The desktop that fits this view exactly, sharp on a Retina display.
     var wantedSize: Size {
+        if let fixed { return fixed }
+        if scalesOnly, let requested { return requested } // keeps the first size and scales the picture
         let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let bounds = view.bounds.width > 100 && view.bounds.height > 100 ? view.bounds.size : NSSize(width: 1280, height: 800)
         func clamp(_ v: CGFloat) -> UInt32 { UInt32(min(max(v * scale, 200), 8192)) }
@@ -59,6 +69,9 @@ final class RDPScreen {
 final class RDPView: NSView {
     var connection: RDPConnection? { didSet { if connection !== oldValue { releaseEverything(oldValue); connection?.picture.markAllChanged() } } }
     var onLayout: () -> Void = {}
+    var sharesClipboard = false
+    var lastInput = Date.now
+    private var seenClipboard = -1
     var remoteCursor = NSCursor.arrow { didSet { window?.invalidateCursorRects(for: self) } }
 
     private let device = MTLCreateSystemDefaultDevice()
@@ -93,7 +106,13 @@ final class RDPView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func layout() { super.layout(); onLayout(); connection?.picture.markAllChanged(); draw() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); onLayout() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connection?.picture.markAllChanged(); draw() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        if let window { NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window) }
+        connection?.picture.markAllChanged(); draw() }
+
+    @objc private func windowBecameKey() { if window?.firstResponder === self { offerClipboard() } }
 
     // MARK: Picture
 
@@ -149,12 +168,13 @@ final class RDPView: NSView {
     }
 
     private func press(_ event: NSEvent, _ button: RDPConnection.Button, _ down: Bool) {
+        lastInput = .now
         if down { window?.makeFirstResponder(self) }
         if let p = place(event) { connection?.button(button, down: down, p.x, p.y) }
     }
     private func other(_ event: NSEvent) -> RDPConnection.Button { event.buttonNumber == 3 ? .back : event.buttonNumber == 4 ? .forward : .middle }
 
-    override func mouseMoved(with event: NSEvent) { if let p = place(event) { connection?.move(p.x, p.y) } }
+    override func mouseMoved(with event: NSEvent) { lastInput = .now; if let p = place(event) { connection?.move(p.x, p.y) } }
     override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
@@ -185,6 +205,7 @@ final class RDPView: NSView {
     private static let control: UInt16 = 0x1D
 
     override func becomeFirstResponder() -> Bool {
+        offerClipboard()
         connection?.focus(capsLock: NSEvent.modifierFlags.contains(.capsLock))
         return true
     }
@@ -198,6 +219,7 @@ final class RDPView: NSView {
 
     private func send(_ code: UInt16, down: Bool, isRepeat: Bool = false) {
         guard code != 0 else { return }
+        lastInput = .now
         if down { pressed.insert(code) } else { pressed.remove(code) }
         connection?.key(code, down: down, isRepeat: isRepeat)
     }
@@ -250,11 +272,62 @@ final class RDPView: NSView {
         connection?.key(Self.control, down: false)
     }
     @objc func copy(_ sender: Any?) { controlShortcut(kVK_ANSI_C) }
-    @objc func paste(_ sender: Any?) { controlShortcut(kVK_ANSI_V) }
+    @objc func paste(_ sender: Any?) { offerClipboard(); controlShortcut(kVK_ANSI_V) }
     @objc func cut(_ sender: Any?) { controlShortcut(kVK_ANSI_X) }
     @objc func undo(_ sender: Any?) { controlShortcut(kVK_ANSI_Z) }
     @objc func redo(_ sender: Any?) { controlShortcut(kVK_ANSI_Y) }
     override func selectAll(_ sender: Any?) { controlShortcut(kVK_ANSI_A) }
+
+    #if DEBUG
+    var pictureSize: (width: Int, height: Int) { connection?.picture.size ?? (0, 0) }
+
+    /// What the graphics card has, which is what the screen shows.
+    func savePicture(to url: URL) {
+        guard let texture else { return print("FAILED: nothing was drawn") }
+        var bytes = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
+        texture.getBytes(&bytes, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let image = CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: texture.width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    func testInput() {
+        connection?.move(100, 120)
+        connection?.button(.left, down: true, 100, 120)
+        connection?.button(.left, down: false, 100, 120)
+        controlShortcut(kVK_ANSI_C)
+        connection?.type("é€")
+    }
+    #endif
+
+    // MARK: Clipboard
+
+    private var isInUse: Bool { NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self }
+
+    /// Gives the server what is on the Mac's clipboard when the user turns to this
+    /// desktop, not whenever something is copied elsewhere.
+    @objc func offerClipboard() {
+        let board = NSPasteboard.general
+        guard sharesClipboard, let connection, board.changeCount != seenClipboard else { return }
+        seenClipboard = board.changeCount
+        // Password managers mark what they copy. That is never passed on by itself.
+        let secret = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"].map { NSPasteboard.PasteboardType($0) }
+        guard board.availableType(from: secret) == nil, let text = board.string(forType: .string) else { return }
+        connection.setClipboard(text)
+    }
+
+    /// A new connection knows nothing of the clipboard yet.
+    func connectionReady() { seenClipboard = -1; if isInUse { offerClipboard() } }
+
+    /// Only for the desktop the user is working in, so that others can't replace the clipboard.
+    func receiveClipboard(_ text: String) {
+        guard sharesClipboard, isInUse, !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        seenClipboard = NSPasteboard.general.changeCount
+    }
 
     func sendControlAltDelete() {
         let keys: [UInt16] = [Self.control, 0x38, 0x153]

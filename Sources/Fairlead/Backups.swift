@@ -109,11 +109,11 @@ struct BackupsView: View {
                         model.notice = nil
                     }
                 }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(preview.map(isSame) ?? true)
+                .buttonStyle(.borderedProminent).tint(.accentFill).keyboardShortcut(.defaultAction).disabled(preview.map(isSame) ?? true)
             }
             .controlSize(.large)
         }
-        .padding(22).frame(width: 700).tint(.accentFill)
+        .padding(22).frame(width: 700).tint(.accentTeal)
         .onAppear(perform: reload)
         .onChange(of: selection) { show() }
         .confirmationDialog("Delete this backup?", isPresented: $deleting) {

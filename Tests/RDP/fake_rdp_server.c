@@ -151,8 +151,8 @@ static void draw_picture(rdpContext *context)
 		for (uint32_t left = 0; left < width; left += TILE) {
 			uint32_t pixels[TILE * TILE];
 			const uint32_t w = MIN(TILE, width - left), h = MIN(TILE, height - top);
-			for (uint32_t i = 0; i < w * h; i++)
-				pixels[i] = picture(left + i % w, top + i / w, width, height);
+			for (uint32_t i = 0; i < w * h; i++) // the bottom row comes first
+				pixels[i] = picture(left + i % w, top + h - 1 - i / w, width, height);
 			send_pixels(context, left, top, w, h, pixels);
 		}
 	}

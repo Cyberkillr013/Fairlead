@@ -74,6 +74,7 @@ enum DebugSnapshot {
         await walkThroughSettings(model, folder)
         await walkThroughTools(model, shot)
         model.selection = ids["legacy-hmi"]
+        if let port = ProcessInfo.processInfo.environment["SNAPSHOT_RDP_PORT"].flatMap(UInt16.init) { await walkThroughRDP(model, port, shot) }
         if let port = ProcessInfo.processInfo.environment["SNAPSHOT_SSH_PORT"].flatMap(UInt16.init) { await walkThroughSSH(model, port, shot) }
         await shot("dark")
         try? FileManager.default.removeItem(at: URL(filePath: file).deletingLastPathComponent())
@@ -216,6 +217,52 @@ enum DebugSnapshot {
     private static func wait(_ what: String, _ done: () -> Bool) async {
         for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
         print(done() ? "ok: \(what)" : "FAILED: \(what)")
+    }
+
+    /// The same for a remote desktop, against Scripts/fake-rdp-server.sh. Commands for
+    /// the server go to standard output as "SERVER: …"; the script that runs this passes them on.
+    private static func walkThroughRDP(_ model: AppModel, _ port: UInt16, _ shot: (String) async -> Void) async {
+        func wait(_ what: String, _ done: () -> Bool) async {
+            for _ in 0..<120 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
+            print(done() ? "ok: \(what)" : "FAILED: \(what)")
+        }
+        func server(_ command: String) { print("SERVER: \(command)"); fflush(stdout) }
+        let environment = ProcessInfo.processInfo.environment
+        var item = Item(new: .rdp, name: "fake-desktop", host: "127.0.0.1", own: [.username: environment["SNAPSHOT_RDP_USER"] ?? "", .clipboard: "on"])
+        item.port = port
+        guard let id = try? model.library.save(item) else { return print("FAILED: save") }
+        model.selection = id
+        model.connect(id)
+        guard let session = model.rdp[id] else { return print("FAILED: session") }
+        let password = environment["SNAPSHOT_RDP_PASSWORD"] ?? ""
+        await wait("asks for the password") { session.phase == .needsPassword(wrong: false) }
+        session.signIn(username: session.options.username, password: "wrong", save: false)
+        await wait("unknown certificate is asked about") { if case .unknownCertificate = session.phase { true } else { false } }
+        await shot("rdp-unknown")
+        if case .unknownCertificate(let c) = session.phase { print("fingerprint: \(c.fingerprint.replacing("\n", with: " "))") }
+        session.trust(remember: true)
+        await wait("wrong password is refused") { session.phase == .needsPassword(wrong: true) }
+        await shot("rdp-password")
+        session.signIn(username: session.options.username, password: password, save: false)
+        await wait("connected") { session.phase == .connected }
+        await wait("picture arrives") { session.screen.view.pictureSize.width > 0 }
+        try? await Task.sleep(for: .seconds(1))
+        if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-picture.png")) }
+        await shot("rdp-connected")
+        session.screen.view.testInput()
+        try? await Task.sleep(for: .seconds(1))
+        server("drop")
+        await wait("notices the lost connection") { if case .reconnecting = session.phase { true } else { false } }
+        await shot("rdp-reconnecting")
+        await wait("reconnects by itself") { session.phase == .connected }
+        server("cert 2")
+        try? await Task.sleep(for: .milliseconds(500))
+        server("drop")
+        await wait("a changed certificate is blocked on reconnect") { if case .changedCertificate = session.phase { true } else { false } }
+        await shot("rdp-changed")
+        session.dismissCertificate()
+        server("quit")
+        model.closeSession(id)
     }
 
     private static func capture(to url: URL) {

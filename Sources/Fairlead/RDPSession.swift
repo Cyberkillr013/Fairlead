@@ -27,6 +27,10 @@ final class RDPSession: Identifiable {
     private let savedPassword: () throws -> String?
     private let savePassword: ((String) throws -> Void)?
     private let maxReconnects: Int
+    /// The SSH connections on the way, if any.
+    let guide: TunnelGuide?
+    private let idleMinutes: Int
+    private var idleTask: Task<Void, Never>?
     private var connection: RDPConnection?
     /// Kept only while the tab is open, so that a dropped connection can come back.
     private var password: String?
@@ -39,10 +43,22 @@ final class RDPSession: Identifiable {
     private var attempt = 0
 
     init(id: String, name: String, options: RDPOptions, certificates: Result<CertificateStore, any Error>, maxReconnects: Int = 5,
+         guide: TunnelGuide? = nil, resolution: String = "fit", idleMinutes: Int = 0,
          savedPassword: @escaping () throws -> String?, savePassword: ((String) throws -> Void)?) {
         self.id = id; self.name = name; self.options = options; self.certificates = certificates
         self.maxReconnects = maxReconnects; self.savedPassword = savedPassword; self.savePassword = savePassword
+        self.guide = guide; self.idleMinutes = idleMinutes
         hasException = options.allowWithoutNLA || options.allowTLS10
+        screen.setResolution(resolution)
+        screen.view.sharesClipboard = options.sharesClipboard
+        guide?.onOpen = { [weak self] socket in
+            self?.options.socket = socket
+            self?.begin()
+        }
+        guide?.onEnd = { [weak self] title, detail in
+            self?.stop()
+            self?.phase = .ended(title: title, detail: detail)
+        }
         screen.onResize = { [weak self] in self?.connection?.requestSize(width: $0.width, height: $0.height, scalePercent: $0.scale) }
     }
 
@@ -53,6 +69,13 @@ final class RDPSession: Identifiable {
         acceptedOnce = nil
         reconnects = 0
         trustedOnce = false
+        if let guide {
+            phase = .connecting
+            guide.open() // comes back in onOpen
+        } else { begin() }
+    }
+
+    private func begin() {
         password = try? savedPassword()
         if let password, !password.isEmpty, !options.username.isEmpty { connect(password) } else { phase = .needsPassword(wrong: false) }
     }
@@ -70,6 +93,11 @@ final class RDPSession: Identifiable {
         dropConnection()
         attempt += 1
         let current = attempt
+        // Never directly instead: that could be another machine entirely.
+        guard guide == nil || options.socket != nil else {
+            phase = .ended(title: "Couldn't connect", detail: "The way to this server isn't open.")
+            return
+        }
         self.password = password
         if case .reconnecting = phase {} else { phase = .connecting }
         let size = screen.wantedSize
@@ -86,7 +114,8 @@ final class RDPSession: Identifiable {
                 connected: { onMain { $0.connected() } },
                 closed: { problem in onMain { $0.closed(problem) } },
                 pictureChanged: { onMain { $0.screen.refresh() } },
-                cursor: { cursor in onMain { $0.screen.show(cursor) } }))
+                cursor: { cursor in onMain { $0.screen.show(cursor) } },
+                clipboard: { text in onMain { $0.screen.view.receiveClipboard(text) } }))
             self.connection = connection
             screen.attach(connection)
             try connection.connect(password: password)
@@ -167,9 +196,27 @@ final class RDPSession: Identifiable {
     private func connected() {
         phase = .connected
         reconnects = 0
+        screen.view.connectionReady()
         if let passwordToSave { try? savePassword?(passwordToSave) }
         passwordToSave = nil
         screen.focus()
+        watchIdle()
+    }
+
+    private func watchIdle() {
+        idleTask?.cancel()
+        guard idleMinutes > 0 else { return }
+        screen.view.lastInput = .now
+        idleTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                if Date.now.timeIntervalSince(screen.view.lastInput) >= Double(idleMinutes) * 60 {
+                    stop()
+                    phase = .ended(title: "Disconnected", detail: "Nothing happened for \(idleMinutes) minutes.")
+                }
+            }
+        }
     }
 
     // MARK: Ending
@@ -213,6 +260,9 @@ final class RDPSession: Identifiable {
 
     func stop() {
         attempt += 1
+        idleTask?.cancel()
+        guide?.close()
+        options.socket = nil
         refuseCertificate()
         dropConnection()
         password = nil
