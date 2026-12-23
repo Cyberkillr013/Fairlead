@@ -59,13 +59,15 @@ public struct RDPEvents: Sendable {
     public var cursor: @Sendable (RDPCursor) -> Void
     /// The server's clipboard has new text.
     public var clipboard: @Sendable (String) -> Void
+    /// Whether the server took the files that were offered last.
+    public var filesOffered: @Sendable (Bool) -> Void
 
     public init(certificate: @escaping @Sendable (RDPCertificateQuestion) async -> Bool, signingIn: @escaping @Sendable () -> Void,
                 connected: @escaping @Sendable () -> Void, closed: @escaping @Sendable (RDPProblem) -> Void,
                 pictureChanged: @escaping @Sendable () -> Void, cursor: @escaping @Sendable (RDPCursor) -> Void,
-                clipboard: @escaping @Sendable (String) -> Void = { _ in }) {
+                clipboard: @escaping @Sendable (String) -> Void = { _ in }, filesOffered: @escaping @Sendable (Bool) -> Void = { _ in }) {
         self.certificate = certificate; self.signingIn = signingIn; self.connected = connected
-        self.closed = closed; self.pictureChanged = pictureChanged; self.cursor = cursor; self.clipboard = clipboard
+        self.closed = closed; self.pictureChanged = pictureChanged; self.cursor = cursor; self.clipboard = clipboard; self.filesOffered = filesOffered
     }
 }
 
@@ -139,6 +141,7 @@ public final class RDPConnection: @unchecked Sendable {
     private var rdp: OpaquePointer?
     /// Answers a certificate question that is still open when the user disconnects.
     private let gate = Gate()
+    private let offered = Offered()
 
     public init(_ options: RDPOptions, events: RDPEvents) throws(RDPProblem) {
         self.events = events
@@ -180,6 +183,15 @@ public final class RDPConnection: @unchecked Sendable {
         callbacks.clipboard = { context, text, units in
             guard let context, let text else { return }
             RDPConnection.from(context).events.clipboard(String(decoding: UnsafeBufferPointer(start: text, count: units), as: UTF16.self))
+        }
+        callbacks.files_offered = { context, number, accepted in
+            guard let context else { return }
+            let me = RDPConnection.from(context)
+            if me.offered.isCurrent(number) { me.events.filesOffered(accepted) }
+        }
+        callbacks.read_file = { context, number, index, offset, buffer, size in
+            guard let context, let buffer, let offer = RDPConnection.from(context).offered[number] else { return -1 }
+            return Int64(offer.read(Int(index), at: offset, into: buffer, count: Int(size)))
         }
 
         var error = FAIRLEAD_RDP_OK
@@ -290,6 +302,53 @@ public final class RDPConnection: @unchecked Sendable {
         let units = Array(text.utf16)
         _ = units.withUnsafeBufferPointer { fairlead_rdp_set_clipboard(rdp, $0.baseAddress, $0.count) }
     }
+    /// Offers files to the server; `filesOffered` says whether it took them. Until they are
+    /// withdrawn or something else is offered, the server can read exactly these.
+    public func offer(_ files: FileOffer) -> Bool {
+        withdrawFiles()
+        var strings: [UnsafeMutablePointer<CChar>] = []
+        defer { strings.forEach { free($0) } }
+        var list: [fairlead_rdp_file] = []
+        for entry in files.entries {
+            guard let name = strdup(entry.name) else { return false }
+            strings.append(name)
+            var file = fairlead_rdp_file()
+            file.name = UnsafePointer(name)
+            file.folder = entry.isFolder; file.size = entry.size; file.modified = entry.modified
+            list.append(file)
+        }
+        // Set first: the server may already ask before the call returns.
+        offered.begin(files)
+        let number = fairlead_rdp_offer_files(rdp, list, list.count)
+        offered.number(number)
+        return number != 0
+    }
+
+    public func withdrawFiles() {
+        fairlead_rdp_withdraw_files(rdp)
+        offered.end()
+    }
+
+    /// The files on offer, with the number that the C side gave them.
+    private final class Offered: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var files: FileOffer?, number: UInt32?
+
+        func begin(_ new: FileOffer) { condition.withLock { files = new; number = nil } }
+        func number(_ value: UInt32) { condition.withLock { number = value; if value == 0 { files = nil }; condition.broadcast() } }
+        func end() {
+            let old = condition.withLock { let old = files; files = nil; number = 0; condition.broadcast(); return old }
+            old?.close()
+        }
+        subscript(_ wanted: UInt32) -> FileOffer? {
+            condition.withLock {
+                while files != nil, number == nil { condition.wait() } // until offer_files has returned
+                return number == wanted ? files : nil
+            }
+        }
+        func isCurrent(_ wanted: UInt32) -> Bool { self[wanted] != nil }
+    }
+
     public static func scancode(forMacKey key: UInt16) -> UInt16 { fairlead_rdp_scancode_for_mac_key(key) }
 }
 

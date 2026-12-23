@@ -116,7 +116,9 @@ typedef struct {
 	// calls come one at a time on a thread of their own. Not called for anything but the
 	// current offer, an existing index that isn't a folder, and offset < size. A call may
 	// still be running when the offer is replaced or withdrawn; its result is thrown away.
-	// None runs any more at STATE_CLOSED. Never call fairlead_rdp_free in here.
+	// The same goes for STATE_CLOSED, which does not wait for a disk that hangs. Only
+	// fairlead_rdp_free waits, so `ctx` must stay valid until that has returned. Never call
+	// fairlead_rdp_free in here.
 	// NULL = the server is told that files cannot be pasted.
 	int64_t (*read_file)(void *ctx, uint32_t offer, uint32_t index, uint64_t offset,
 	                     uint8_t *buffer, uint32_t size);
@@ -228,8 +230,9 @@ void fairlead_rdp_focus(fairlead_rdp *rdp, bool caps_lock, bool num_lock);
 uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code);
 
 // Asks the server for a new desktop size. Call it as often as you like, at any time: at most
-// one request goes out every FAIRLEAD_RDP_RESIZE_INTERVAL_MS, normally only after the one
-// before was answered, and the newest size always wins in the end. resize() reports what the
+// one request goes out every FAIRLEAD_RDP_RESIZE_INTERVAL_MS, and the newest size always
+// wins in the end. While the size keeps changing, the next request also waits for the last
+// one's answer and complete picture, but not for long. resize() reports what the
 // server really did; a size the desktop already has gets no answer. The width is rounded
 // down to an even number, and sizes are kept within 200 and the limits above. Remembered
 // until the server can resize; without effect on servers that cannot.

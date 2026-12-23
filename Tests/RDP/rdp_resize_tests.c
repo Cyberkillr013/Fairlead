@@ -210,6 +210,36 @@ static void test_complete(bool graphics)
 	finish(&c, rdp);
 }
 
+static void test_slow_server(bool graphics)
+{
+	printf("- %s: pictures still become complete while dragging on a slow server\n",
+	       kind(graphics));
+	server_like(graphics, 300, 350);
+	client c = { 0 };
+	fairlead_rdp *rdp = session(&c, (fairlead_rdp_options){ 0 });
+	CHECK(wait_complete(&c));
+	const int before = c.pictures;
+	const double start = seconds();
+	uint32_t width = 0;
+	for (int i = 0; seconds() - start < 4; i++) {
+		width = 600 + (uint32_t)(i % 100 < 50 ? i % 100 : 100 - i % 100) * 8;
+		fairlead_rdp_request_size(rdp, width, 500, 100);
+		usleep(16000);
+	}
+	const int during = c.pictures - before;
+	const double end = seconds();
+	while (!(c.width == (int)width && c.is_complete) && seconds() - end < 5)
+		usleep(2000);
+	const double last = seconds() - end;
+	printf("  %d complete pictures in 4 s, the last size complete %.0f ms after the end\n", during,
+	       last * 1000);
+	CHECK(during >= 5);
+	CHECK(last < 1.2);
+	CHECK(ends_at(&c, (int)width, 500));
+	CHECK(c.black_when_complete == 0);
+	finish(&c, rdp);
+}
+
 static void test_without_display_control(bool graphics)
 {
 	printf("- %s: a server without display control\n", kind(graphics));
@@ -387,6 +417,7 @@ int main(void)
 		test_storm(graphics);
 		test_early_and_slow(graphics);
 		test_complete(graphics);
+		test_slow_server(graphics);
 		test_without_display_control(graphics);
 	}
 	test_nothing_stays_pressed();

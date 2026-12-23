@@ -19,9 +19,15 @@ final class RDPSession: Identifiable {
     var options: RDPOptions
     var onTrust: () -> Void = {}
     let screen = RDPScreen()
+    let files = FileSending()
+    /// Files are being dragged over the desktop.
+    private(set) var isDropTarget = false
     private(set) var phase = Phase.connecting {
         didSet {
-            if case .ended = phase { password = nil; passwordToSave = nil }
+            switch phase {
+            case .ended, .changedCertificate: password = nil; passwordToSave = nil
+            default: break
+            }
             if case .reconnecting = phase {} else { endRetry() } // a question may take longer than a minute
         }
     }
@@ -35,6 +41,10 @@ final class RDPSession: Identifiable {
     private(set) var lastPicture: NSImage?
     private let reconnectSeconds: Int
     private var wasConnected = false
+    /// The server got the password in this try and hasn't let us in yet.
+    private var sentPassword = false
+    /// The plan that brought the session back last, in case it drops again at once.
+    private var lastPlan: RetryPlan?
     /// Waits for the next try. There is never more than one.
     private var retry: Task<Void, Never>?
     private var giveUpTask: Task<Void, Never>?
@@ -66,6 +76,10 @@ final class RDPSession: Identifiable {
             self.options.socket = socket
             if isReconnecting, let password { connect(password) } else { begin() }
         }
+        guide?.onAsk = { [weak self] in
+            // The user decides now, however long that takes.
+            self?.giveUpTask?.cancel()
+        }
         guide?.onEnd = { [weak self] title, detail, canRetry in
             guard let self else { return }
             self.options.socket = nil
@@ -78,7 +92,23 @@ final class RDPSession: Identifiable {
                 phase = .ended(title: title, detail: detail)
             }
         }
+        screen.view.takesFiles = { [weak self] in self?.takesFiles == true }
+        screen.view.isSendingFiles = { [weak self] in self?.files.isBusy == true }
+        screen.view.onDrag = { [weak self] in self?.isDropTarget = $0 }
+        screen.view.onFiles = { [weak self] in self?.send($0, at: $1) ?? false }
         screen.onResize = { [weak self] in self?.connection?.requestSize(width: $0.width, height: $0.height, scalePercent: $0.scale) }
+    }
+
+    /// Whether the user can give files to this desktop. Goes with sharing the clipboard,
+    /// because that is how they get there.
+    var takesFiles: Bool { phase == .connected && options.sharesClipboard }
+
+    /// - Parameter place: where they were dropped, in the view; `nil` to paste them where the user is.
+    @discardableResult
+    private func send(_ urls: [URL], at place: NSPoint?) -> Bool {
+        guard takesFiles, !urls.isEmpty, let connection else { return false }
+        files.send(urls, through: connection) { [weak self] in self?.screen.view.pasteFiles(at: place) }
+        return true
     }
 
     // MARK: Connecting
@@ -88,6 +118,7 @@ final class RDPSession: Identifiable {
         acceptedOnce = nil
         lastPicture = nil
         wasConnected = false
+        lastPlan = nil
         trustedOnce = false
         if let guide {
             phase = .connecting
@@ -111,6 +142,7 @@ final class RDPSession: Identifiable {
     private func connect(_ password: String) {
         dropConnection()
         attempt += 1
+        sentPassword = false
         let current = attempt
         // Never directly instead: that could be another machine entirely.
         guard guide == nil || options.socket != nil else {
@@ -125,7 +157,7 @@ final class RDPSession: Identifiable {
         var options = options
         if case .reconnecting(let plan) = phase {
             // One slow try must not use up the whole minute.
-            options.timeoutSeconds = UInt32(min(Int(options.timeoutSeconds), max(3, plan.remaining()), 10))
+            options.timeoutSeconds = UInt32(min(Int(options.timeoutSeconds), max(5, plan.remaining()), 10))
         }
 
         @Sendable func onMain(_ body: @escaping @MainActor (RDPSession) -> Void) {
@@ -134,12 +166,13 @@ final class RDPSession: Identifiable {
         do {
             let connection = try RDPConnection(options, events: RDPEvents(
                 certificate: { [weak self] in await self?.judge($0, attempt: current) ?? false },
-                signingIn: {},
+                signingIn: { onMain { $0.sentPassword = true } },
                 connected: { onMain { $0.connected() } },
                 closed: { problem in onMain { $0.closed(problem) } },
                 pictureChanged: { onMain { $0.screen.refresh() } },
                 cursor: { cursor in onMain { $0.screen.show(cursor) } },
-                clipboard: { text in onMain { $0.screen.view.receiveClipboard(text) } }))
+                clipboard: { text in onMain { $0.screen.view.receiveClipboard(text) } },
+                filesOffered: { accepted in onMain { $0.files.answered(accepted) } }))
             self.connection = connection
             screen.attach(connection)
             try connection.connect(password: password)
@@ -228,8 +261,13 @@ final class RDPSession: Identifiable {
     }
 
     private func connected() {
+        if case .reconnecting(var plan) = phase {
+            plan.isBack()
+            lastPlan = plan
+        } else { lastPlan = nil }
         phase = .connected
         wasConnected = true
+        sentPassword = false
         lastPicture = nil
         endRetry()
         screen.view.connectionReady()
@@ -294,8 +332,18 @@ final class RDPSession: Identifiable {
     private func lost(_ reason: String) {
         idleTask?.cancel()
         var plan: RetryPlan
-        if case .reconnecting(let current) = phase { plan = current } else {
-            guard password != nil, let new = RetryPlan(reason: reason, seconds: reconnectSeconds) else { return finish("Disconnected", reason) }
+        if case .reconnecting(let current) = phase {
+            plan = current
+            if sentPassword || guide?.sentPassword == true {
+                sentPassword = false
+                if plan.stopsAfterPassword() {
+                    stop()
+                    phase = .ended(title: "Disconnected", detail: RetryPlan.passwordAdvice)
+                    return
+                }
+            }
+        } else {
+            guard password != nil, let new = lastPlan?.continued(reason: reason) ?? RetryPlan(reason: reason, seconds: reconnectSeconds), !new.isOver() else { return finish("Disconnected", reason) }
             plan = new
             giveUpTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(plan.deadline.timeIntervalSinceNow))
@@ -316,7 +364,7 @@ final class RDPSession: Identifiable {
         retry?.cancel()
         retry = nil
         guard isReconnecting, let password else { return }
-        if let guide, options.socket == nil { guide.open() } else { connect(password) }
+        if let guide, options.socket == nil { guide.open(again: true) } else { connect(password) }
     }
 
     private func endRetry() {
@@ -349,6 +397,7 @@ final class RDPSession: Identifiable {
 
     private func dropConnection() {
         guard let old = connection else { return }
+        files.cancel()
         connection = nil
         screen.detach()
         old.disconnect()

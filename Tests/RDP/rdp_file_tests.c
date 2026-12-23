@@ -45,7 +45,7 @@ static int64_t read_file(void *ctx, uint32_t offer, uint32_t index, uint64_t off
 {
 	client *c = ctx;
 	pthread_mutex_lock(&offered_lock);
-	if (++reading > 1 || c->closed || pthread_equal(c->thread, pthread_self()) ||
+	if (++reading > 1 || pthread_equal(c->thread, pthread_self()) ||
 	    (current_offer != 0 && offer != current_offer) || index >= offered_count ||
 	    offered[index].folder || offset >= offered[index].size || size == 0 || size > MB ||
 	    size > offered[index].size - offset)
@@ -584,6 +584,13 @@ static void test_hostile(void)
 	finish(&c3, rdp);
 }
 
+static void *let_go(void *unused)
+{
+	usleep(400000);
+	hold = 0;
+	return unused;
+}
+
 static void test_ends_while_reading(void)
 {
 	printf("- withdraw, replace, disconnect, a lost connection and free while a file is read\n");
@@ -615,11 +622,21 @@ static void test_ends_while_reading(void)
 				fairlead_rdp_disconnect(rdp);
 			else
 				server->end = FAKE_END_RESET;
-			settle();
-			CHECK(!c.closed); // waits for read_file()
-			hold = 0;
+			const double start = seconds();
 			CHECK(wait_for(&c.closed, 1));
+			CHECK(seconds() - start < 1); // does not wait for the disk
+			CHECK(c.error == (i == 2 ? FAIRLEAD_RDP_ERROR_CANCELLED
+			                         : FAIRLEAD_RDP_ERROR_CONNECTION_LOST));
+			CHECK(reading == 1);
+			CHECK(fairlead_rdp_offer_files(rdp, &small, 1) == 0);
+			pthread_t helper;
+			pthread_create(&helper, NULL, let_go, NULL);
+			const double freeing = seconds();
+			finish(&c, rdp); // but this does
+			CHECK(seconds() - freeing > 0.3);
 			CHECK(reading == 0 && reads == asked);
+			pthread_join(helper, NULL);
+			continue;
 		} else {
 			hold = 0;
 			slow_us = 100000;

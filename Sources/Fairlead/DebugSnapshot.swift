@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import CryptoKit
 import SwiftUI
 import FairleadKit
 
@@ -259,6 +260,7 @@ enum DebugSnapshot {
         if let folder { session.screen.view.savePicture(to: folder.appendingPathComponent("rdp-resized-picture.png")) }
         await shot("rdp-resized")
         session.screen.view.testInput()
+        await dropFiles(session)
         try? await Task.sleep(for: .seconds(1))
         server("drop")
         await wait("notices the lost connection") { if case .reconnecting = session.phase { true } else { false } }
@@ -301,6 +303,34 @@ enum DebugSnapshot {
         server("quit")
     }
 
+    /// Drops a folder and a larger file. The test script compares what the server got.
+    private static func dropFiles(_ session: RDPSession) async {
+        func wait(_ what: String, _ done: () -> Bool) async {
+            for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
+            print(done() ? "ok: \(what)" : "FAILED: \(what), \(session.files.state)")
+        }
+        let place = FileManager.default.temporaryDirectory.appending(path: "fairlead-drop-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let folder = place.appending(path: "Projekt Übersicht"), big = place.appending(path: "big.bin")
+        do {
+            try FileManager.default.createDirectory(at: folder.appending(path: "empty"), withIntermediateDirectories: true)
+            try Data("hello".utf8).write(to: folder.appending(path: "note.txt"))
+            try Data().write(to: folder.appending(path: "nothing.txt"))
+            try FileManager.default.createSymbolicLink(at: folder.appending(path: "link"), withDestinationURL: URL(filePath: "/etc/hosts"))
+            var bytes = [UInt8](repeating: 0, count: 30_000_000)
+            arc4random_buf(&bytes, bytes.count)
+            try Data(bytes).write(to: big)
+            for (name, url) in [("big.bin", big), ("note.txt", folder.appending(path: "note.txt")), ("nothing.txt", folder.appending(path: "nothing.txt"))] {
+                print("sent \(name) \(SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined())")
+            }
+        } catch { return print("FAILED: test files \(error)") }
+        let view = session.screen.view
+        print(view.onFiles([folder, big], NSPoint(x: 200, y: 200)) ? "ok: takes dropped files" : "FAILED: doesn't take files")
+        await wait("the server fetches the files") { if case .done = session.files.state { true } else { false } }
+        if let folder = Self.folder { capture(to: folder.appendingPathComponent("rdp-files.png")) }
+        await wait("the files are withdrawn again") { session.files.state == .idle }
+    }
+
     /// Resizes the window 60 times a second for some seconds, as dragging its corner does.
     private static func dragWindow(_ session: RDPSession) async {
         guard let window = session.screen.view.window else { return print("FAILED: no window") }
@@ -330,12 +360,12 @@ enum DebugSnapshot {
 
     /// Tests must not get in the way of whoever is using this Mac: no Dock icon, and every
     /// window is fully transparent and lets clicks through. The images still show them.
+    private static func hideWindows() { for window in NSApp.windows { window.alphaValue = 0; window.ignoresMouseEvents = true } }
     private static func stayInvisible() {
         NSApp.setActivationPolicy(.accessory)
-        func hide() { for window in NSApp.windows { window.alphaValue = 0; window.ignoresMouseEvents = true } }
-        hide()
+        hideWindows()
         for name in [NSWindow.didUpdateNotification, NSWindow.willBeginSheetNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { hide() } }
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { hideWindows() } }
         }
     }
 

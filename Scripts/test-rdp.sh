@@ -38,16 +38,29 @@ var options = fairlead_rdp_options()
 options.allow_no_nla = false' > "$temp/check.swift"
 swiftc -typecheck -module-cache-path "$temp/modules" -I "$root/Sources/FairleadRDP/include" "$temp/check.swift"
 
-result=0
-for name in ${1:-rdp_tests rdp_session_tests rdp_resize_tests rdp_file_tests}; do
-	mkdir "$temp/home-$name"
-	echo "== $name"
-	RDP_TEST_HOME="$temp/home-$name" "$temp/$name" 2>"$temp/stderr" || result=1
-	if [ -s "$temp/stderr" ]; then
-		echo "FAIL: something was written to stderr (it must stay silent):"
-		head -60 "$temp/stderr"
-		result=1
+# The suites are independent: each has its own server, port and home folder.
+suites="${1:-rdp_tests rdp_session_tests rdp_resize_tests rdp_file_tests}"
+run() { # run <name>
+	mkdir "$temp/home-$1"
+	local failed=0
+	RDP_TEST_HOME="$temp/home-$1" "$temp/$1" > "$temp/$1.log" 2> "$temp/$1.err" || failed=1
+	if [ -s "$temp/$1.err" ]; then
+		echo "FAIL: something was written to stderr (it must stay silent):" >> "$temp/$1.log"
+		head -60 "$temp/$1.err" >> "$temp/$1.log"
+		failed=1
 	fi
+	return "$failed"
+}
+pids=""
+for name in $suites; do
+	run "$name" &
+	pids="$pids $!"
+done
+result=0
+for pid in $pids; do wait "$pid" || result=1; done
+for name in $suites; do
+	echo "== $name"
+	cat "$temp/$name.log"
 done
 [ "$result" -eq 0 ] && echo "RDP tests passed"
 exit "$result"

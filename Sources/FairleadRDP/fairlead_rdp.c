@@ -75,6 +75,11 @@
 #define SIZE_REPEAT_MS 3000
 #endif
 #define SIZE_ATTEMPTS 3
+// While the wanted size keeps changing, the next request waits this long for the last one's
+// picture to become complete; otherwise a slow server would never finish one during a drag.
+#define SIZE_PICTURE_MS 500
+// A wanted size that has not changed for this long is final and need not wait for others.
+#define SIZE_SETTLED_MS 100
 // What a server may make the graphics pipeline keep, in pixels of 4 bytes: surfaces for three
 // of the largest desktops, and a cache a little above the 100 MB of MS-RDPEGFX. Every item
 // counts a bit extra, so that very many tiny ones are limited too.
@@ -161,7 +166,7 @@ struct fairlead_rdp {
 	uint64_t max_area; // the server's own limit in pixels, 0 = unknown
 	// The size request under way.
 	uint32_t sent_width, sent_height, sent_scale;
-	uint64_t sent_at_ms;
+	uint64_t sent_at_ms, resized_at_ms;
 	int sent_attempts, unanswered;
 	bool size_pending;
 	// What has been painted since the desktop got its size, until that is everything.
@@ -185,6 +190,7 @@ struct fairlead_rdp {
 	bool can_resize;
 	bool size_wanted; // until answered or given up
 	uint32_t want_width, want_height, want_scale;
+	uint64_t want_since_ms;
 
 	// Clipboard. FreeRDP calls its clipboard functions on a thread of its own; they only
 	// touch these fields, and our callback runs on the connection's thread as always.
@@ -799,6 +805,7 @@ static BOOL desktop_resize(rdpContext *context)
 	if (!freerdp_is_active_state(context))
 		rdp->reactivated = true;
 	if (changed) {
+		rdp->resized_at_ms = now_ns() / 1000000;
 		start_picture(rdp);
 		report_size(rdp, gdi);
 	}
@@ -1331,15 +1338,23 @@ static void *file_thread(void *argument)
 	return NULL;
 }
 
-// For good: withdraws the files and waits until read_file() has returned.
-static void stop_files(fairlead_rdp *rdp)
+// Withdraws the files for good, without waiting for a read_file() that is running.
+static void end_files(fairlead_rdp *rdp)
 {
 	pthread_mutex_lock(&rdp->lock);
 	drop_files(rdp, false);
 	rdp->files_stopped = true;
+	pthread_cond_broadcast(&rdp->files_changed);
+	pthread_mutex_unlock(&rdp->lock);
+}
+
+// The same, and waits.
+static void stop_files(fairlead_rdp *rdp)
+{
+	end_files(rdp);
+	pthread_mutex_lock(&rdp->lock);
 	const bool runs = rdp->file_thread_runs;
 	rdp->file_thread_runs = false;
-	pthread_cond_broadcast(&rdp->files_changed);
 	pthread_mutex_unlock(&rdp->lock);
 	if (runs)
 		pthread_join(rdp->file_thread, NULL);
@@ -2109,6 +2124,7 @@ static DWORD send_size(fairlead_rdp *rdp, rdpContext *context)
 		rdp->want_height = (uint32_t)MAX(rdp->max_area / rdp->want_width, 200);
 	const bool wanted = rdp->size_wanted && rdp->can_resize;
 	const uint32_t width = rdp->want_width, height = rdp->want_height, scale = rdp->want_scale;
+	const uint64_t since = rdp->want_since_ms;
 	pthread_mutex_unlock(&rdp->lock);
 	if (!wanted || !rdp->disp || !freerdp_is_active_state(context))
 		return INFINITE;
@@ -2118,12 +2134,15 @@ static DWORD send_size(fairlead_rdp *rdp, rdpContext *context)
 	const bool repeated = rdp->size_pending && width == rdp->sent_width &&
 	                      height == rdp->sent_height && scale == rdp->sent_scale;
 	const bool nothing_to_do = !rdp->size_pending && same_size && scale == rdp->sent_scale;
-	const uint64_t now = now_ns() / 1000000, passed = now - rdp->sent_at_ms;
-	const uint64_t wait = repeated            ? SIZE_REPEAT_MS
-	                      : rdp->size_pending ? SIZE_OVERTAKE_MS
-	                                          : FAIRLEAD_RDP_RESIZE_INTERVAL_MS;
-	if (!nothing_to_do && rdp->sent_at_ms != 0 && passed < wait)
-		return (DWORD)(wait - passed);
+	const uint64_t now = now_ns() / 1000000;
+	const bool settled = now - since >= SIZE_SETTLED_MS;
+	uint64_t due = rdp->sent_at_ms + (repeated                        ? SIZE_REPEAT_MS
+	                                  : rdp->size_pending && !settled ? SIZE_OVERTAKE_MS
+	                                                                  : FAIRLEAD_RDP_RESIZE_INTERVAL_MS);
+	if (!settled && !rdp->complete)
+		due = MAX(due, rdp->resized_at_ms + SIZE_PICTURE_MS);
+	if (!nothing_to_do && due > now)
+		return (DWORD)(settled ? due - now : MIN(due - now, since + SIZE_SETTLED_MS - now));
 
 	if (repeated && rdp->sent_attempts >= SIZE_ATTEMPTS) { // give up
 		rdp->size_pending = false;
@@ -2356,7 +2375,7 @@ static void *connection_thread(void *argument)
 		rdp->context = NULL;
 		pthread_mutex_unlock(&rdp->lock);
 		freerdp_client_context_free(context);
-		stop_files(rdp);
+		end_files(rdp); // a hanging disk must not hide that the connection is gone
 		forget_clipboard(rdp); // after FreeRDP's clipboard thread has ended
 	}
 	wipe_free(&rdp->password, rdp->password_len);
@@ -2587,6 +2606,7 @@ void fairlead_rdp_free(fairlead_rdp *rdp)
 		return;
 	}
 	pthread_join(rdp->thread, NULL);
+	stop_files(rdp);
 	destroy(rdp);
 }
 
@@ -2715,6 +2735,8 @@ void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t heigh
 	height = MAX(MIN(height, MIN(FAIRLEAD_RDP_MAX_SIDE, FAIRLEAD_RDP_MAX_PIXELS / width)),
 	             DISPLAY_CONTROL_MIN_MONITOR_HEIGHT);
 	pthread_mutex_lock(&rdp->lock);
+	if (rdp->want_width != width || rdp->want_height != height)
+		rdp->want_since_ms = now_ns() / 1000000;
 	rdp->want_width = width;
 	rdp->want_height = height;
 	rdp->want_scale = scale_percent == 0 ? 100 : MAX(MIN(scale_percent, 500), 100);

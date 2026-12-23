@@ -92,6 +92,8 @@ tar -xzf "$build/downloads/freerdp-$FREERDP_VERSION.tar.gz" -C "$work/src-freerd
 #   read as "not set". FreeRDP needs HOME to start; the wrapper then replaces that path.
 # - Nothing is loaded from disk, except Apple's smart card framework.
 # - No shell commands.
+# - In FreeRDP, looking at an event without waiting is made thirty times faster. It does that
+#   about ten times for every packet, which slowed down large pictures.
 # - In FreeRDP, small memory blocks are wiped when freed: it clears only some of its
 #   copies of the password. (rdp_session_tests.c counts what is left.)
 cat > "$work/fairlead_confine.h" <<'HEADER'
@@ -136,6 +138,42 @@ static __attribute__((unused, noinline)) void fairlead_free(void *block)
 	free(block);
 }
 #define free fairlead_free /* also where it is passed as a function pointer */
+#endif
+#ifdef FAIRLEAD_FREERDP
+#include <poll.h>
+#include <sys/select.h>
+/* poll() with a timeout of 0. macOS lets the thread sleep for some microseconds then, select()
+   does not. Anything unusual goes to the real poll(). */
+static inline __attribute__((unused)) int fairlead_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+	if (timeout != 0 || count > 64)
+		return (poll)(fds, count, timeout);
+	fd_set readable, writable;
+	FD_ZERO(&readable);
+	FD_ZERO(&writable);
+	int top = -1;
+	for (nfds_t i = 0; i < count; i++) {
+		const int fd = fds[i].fd;
+		if (fd < 0 || fd >= FD_SETSIZE || (fds[i].events & ~(POLLIN | POLLOUT)))
+			return (poll)(fds, count, timeout);
+		if (fds[i].events & POLLIN)
+			FD_SET(fd, &readable);
+		if (fds[i].events & POLLOUT)
+			FD_SET(fd, &writable);
+		top = fd > top ? fd : top;
+	}
+	struct timeval none = { 0, 0 };
+	if (select(top + 1, &readable, &writable, NULL, &none) < 0)
+		return (poll)(fds, count, timeout);
+	int ready = 0;
+	for (nfds_t i = 0; i < count; i++) {
+		fds[i].revents = (short)((FD_ISSET(fds[i].fd, &readable) ? POLLIN : 0) |
+		                         (FD_ISSET(fds[i].fd, &writable) ? POLLOUT : 0));
+		ready += fds[i].revents != 0;
+	}
+	return ready;
+}
+#define poll(fds, count, timeout) fairlead_poll(fds, count, timeout)
 #endif
 #define getenv(name) fairlead_getenv(name)
 #define dlopen(path, mode) fairlead_dlopen(path, mode)

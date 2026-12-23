@@ -49,9 +49,10 @@ restarting): it does not. A dead network is noticed after about ten seconds.
 ## Following the window size
 
 `fairlead_rdp_request_size` can be called on every step of a window drag. The wrapper sends at most
-one request every 250 ms and normally waits for the answer. A request without an answer may be
-overtaken by a newer one after 1 s and is repeated after 3 s, three times in all. FreeRDP's own
-clients wait 200 to 500 ms between two requests.
+one request every 250 ms (FreeRDP's own clients wait 200 to 500 ms). While the size keeps changing,
+it also waits for the last answer (up to 1 s) and for that size's complete picture (up to 500 ms),
+so that a slow server gets one finished now and then. A size that has stood still for 100 ms does
+not wait for these. A request without an answer is repeated after 3 s, three times in all.
 
 The server answers in one of two ways, and the app sees no difference: it resets the graphics
 pipeline (current Windows), or it deactivates and reactivates the session. In the second case,
@@ -108,3 +109,4 @@ cannot make sense of. Other channel messages are limited to 16 MB.
 
 prints an address, a fake user and password, and everything the app does. See the comment at its
 top for the commands it takes.
+`Scripts/check-rdp-picture.sh` compares a PNG of the remote desktop with what the server drew.

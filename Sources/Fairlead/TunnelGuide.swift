@@ -49,7 +49,10 @@ final class TunnelGuide: HostKeyAsker {
     }
 
     var trustedOnce: Bool { tunnel.trustedOnce }
-    func open() { tunnel.open() }
+    var sentPassword: Bool { tunnel.sentPassword }
+    /// The user has to decide or type something.
+    @ObservationIgnored var onAsk: () -> Void = {}
+    func open(again: Bool = false) { tunnel.open(again: again) }
     func close() { tunnel.close() }
 
     private func changed() {
@@ -58,9 +61,14 @@ final class TunnelGuide: HostKeyAsker {
         keyState = nil
         switch tunnel.state {
         case .closed, .opening, .open(.port): break
-        case .unknownKey(let key): keyState = .unknown(key)
-        case .changedKey(let trusted, let presented): keyState = .changed(trusted: trusted, presented: presented)
+        case .unknownKey(let key):
+            keyState = .unknown(key)
+            onAsk()
+        case .changedKey(let trusted, let presented):
+            keyState = .changed(trusted: trusted, presented: presented)
+            onAsk()
         case .question(let asked, let canSave):
+            onAsk()
             question = .init(question: asked, canSave: canSave) { [tunnel] text, save in
                 if let text { tunnel.reply(text, save: save) } else { tunnel.close() }
             }
