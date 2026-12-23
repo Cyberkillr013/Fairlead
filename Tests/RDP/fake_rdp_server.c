@@ -113,6 +113,7 @@ int fake_server_prepare(fake_server *server, const char *folder)
 
 enum { TILE = 64 };
 static uint32_t desktop_width, desktop_height;
+static bool gone;         // sending failed: the client left, and FreeRDP would only pile up more
 static bool active;       // false while the session is being reactivated
 static bool graphics_on;  // the graphics pipeline is up, with surface 1 as the desktop
 static struct {
@@ -182,7 +183,7 @@ static void go_on_painting(freerdp_peer *peer)
 	                                        : (uint32_t)(painting.tiles * passed / duration);
 	const uint32_t across = (desktop_width + TILE - 1) / TILE;
 	// A client that is slow, or gone, must not make the queue grow without end.
-	for (; painting.tile < due && !peer->IsWriteBlocked(peer); painting.tile++) {
+	for (; painting.tile < due && !gone && !peer->IsWriteBlocked(peer); painting.tile++) {
 		uint32_t pixels[TILE * TILE];
 		const uint32_t left = painting.tile % across * TILE, top = painting.tile / across * TILE;
 		const uint32_t w = MIN(TILE, desktop_width - left), h = MIN(TILE, desktop_height - top);
@@ -226,8 +227,8 @@ static uint32_t read32(const uint8_t *data)
 static void send_part(freerdp_peer *peer, const channel_t *channel, const uint8_t *data, size_t len,
                       size_t total, uint32_t flags)
 {
-	if (channel->id != 0)
-		(void)peer->SendChannelPacket(peer, channel->id, total, flags, data, len);
+	if (channel->id != 0 && !gone && !peer->SendChannelPacket(peer, channel->id, total, flags, data, len))
+		gone = true;
 }
 
 static void send_message(freerdp_peer *peer, const channel_t *channel, const void *data, size_t len)
@@ -842,6 +843,8 @@ static bool act_on_wishes(freerdp_peer *peer, int fd)
 		send_redirect(peer);
 	}
 	act_on_clipboard_wishes(peer);
+	if (gone)
+		return false;
 	const int end = S->end;
 	if (end == FAKE_END_NONE)
 		return true;
@@ -897,7 +900,7 @@ static void serve(int fd)
 	input->UnicodeKeyboardEvent = on_unicode;
 	clipboard.id = dynamic.id = 0;
 	paste_reset();
-	graphics_on = active = false;
+	graphics_on = active = gone = false;
 	painting.running = next_size.waiting = false;
 	memset(held, 0, sizeof(held));
 	S->keys_held = 0;
