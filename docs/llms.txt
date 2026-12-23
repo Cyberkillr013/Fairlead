@@ -7,7 +7,7 @@
 - Price: free, no limit on folders or connections, no account, no telemetry.
 - Passwords: stored only in the macOS Keychain, never in Fairlead's own files or backups.
 - Written in: Swift (SwiftUI, AppKit) with a Rust core; RDP by FreeRDP.
-- Status: first release (0.1.0, December 2026). RDP is tested against the project's own test servers, not yet widely against real Windows servers.
+- Status: first release (0.1.1, December 2026). RDP is tested against the project's own test servers, not yet widely against real Windows servers.
 - Not notarised by Apple: macOS blocks the first start until the user clicks Open Anyway in System Settings > Privacy & Security.
 - Not affiliated with mRemoteNG, FreeRDP or Microsoft.
 

@@ -7,7 +7,7 @@ import html, json, pathlib
 
 SITE = "https://cyberkillr013.github.io/Fairlead/"
 REPO = "https://github.com/Cyberkillr013/Fairlead"
-VERSION, DATE = "0.1.0", "2026-12-23"
+VERSION, DATE = "0.1.1", "2026-12-23"
 DMG = f"{REPO}/releases/download/v{VERSION}/Fairlead-{VERSION}.dmg"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "docs"
 
