@@ -124,6 +124,7 @@ static uint32_t picture(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
 	return (x * 255 / width) * 0x010101;
 }
 
+// Uncompressed pictures travel with the bottom row first.
 static void send_pixels(rdpContext *context, uint32_t left, uint32_t top, uint32_t width,
                         uint32_t height, const uint32_t *pixels)
 {
@@ -152,7 +153,7 @@ static void draw_picture(rdpContext *context)
 			uint32_t pixels[TILE * TILE];
 			const uint32_t w = MIN(TILE, width - left), h = MIN(TILE, height - top);
 			for (uint32_t i = 0; i < w * h; i++)
-				pixels[i] = picture(left + i % w, top + i / w, width, height);
+				pixels[i] = picture(left + i % w, top + h - 1 - i / w, width, height);
 			send_pixels(context, left, top, w, h, pixels);
 		}
 	}
