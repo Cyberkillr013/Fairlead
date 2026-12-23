@@ -116,8 +116,8 @@ final class AppModel {
     func sessionItem(_ id: String) -> Item? { library[id] ?? quick[id] }
     func isQuick(_ id: String) -> Bool { quick[id] != nil }
 
-    func markReviewed(_ ids: [String]) {
-        attempt("Couldn't turn these on") { for id in Set(ids) { try library.markReviewed(id) } }
+    func markReviewed(_ id: String, shown: [PendingSetting]) {
+        attempt("Couldn't turn these on") { try library.markReviewed(id, shown: shown) }
     }
 
     func wake(_ item: Item) {

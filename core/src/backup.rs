@@ -2,14 +2,20 @@
 //!
 //! A backup is a plain copy of the file, so like the file it never contains a
 //! password, only a note that one is in the Keychain.
+//!
+//! Someone else may be able to write to the backup folder, so a restored item may
+//! not run a command the user hasn't seen, nor send a saved password anywhere it
+//! didn't go before. See [`vet`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Item, ItemKind, MinTls};
-use crate::store::{CoreError, Inner, State, Store, encode, load, write_private};
+use sha2::{Digest, Sha256};
+
+use crate::model::{Field, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, Tree, own_commands, password_key};
+use crate::store::{CoreError, Inner, State, Store, drop_idle_reviews, encode, load, write_private};
 
 /// Small edits in quick succession share one backup, so a few minutes of work
 /// can't push out all the older ones.
@@ -48,6 +54,27 @@ pub struct RestorePreview {
     pub changed: Vec<String>,
     /// Connections that would come back with weaker security than they have now.
     pub weaker: Vec<String>,
+    /// Connections that are new, or would go to another server or gateway than now.
+    pub new_targets: Vec<RestoredTarget>,
+    /// Everything that will be off until it is reviewed.
+    pub commands: Vec<RestoredCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RestoredTarget {
+    pub name: String,
+    /// Whether this is about its gateway rather than the server itself.
+    pub is_gateway: bool,
+    /// As host:port, or just the host for a gateway. `None` if there was none.
+    pub old: Option<String>,
+    pub new: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RestoredCommand {
+    pub name: String,
+    pub setting: String,
+    pub value: String,
 }
 
 fn now_ms() -> u64 {
@@ -178,6 +205,137 @@ fn weaker(old: &Item, new: Option<&Item>) -> bool {
         }
 }
 
+fn server(item: &Item) -> String {
+    let host = item.host.to_ascii_lowercase();
+    if host.contains(':') { format!("[{host}]:{}", item.port) } else { format!("{host}:{}", item.port) }
+}
+
+/// The gateway an item has, used or not.
+fn gateway<'a>(tree: &Tree<'a>, item: &'a Item) -> Option<&'a str> {
+    Some(tree.value(item, Field::GatewayHost)).filter(|h| !h.is_empty() && item.kind == ItemKind::Rdp)
+}
+
+/// The saved passwords a connection uses, each with a hash of where it sends them.
+pub(crate) fn password_uses(tree: &Tree, item: &Item) -> Vec<(Field, String, String)> {
+    let Some(item) = tree.get(&item.id).filter(|i| i.kind != ItemKind::Folder) else { return Vec::new() };
+    let gateway = gateway(tree, item).map(str::to_ascii_lowercase);
+    let uses = Field::PASSWORDS.into_iter().filter_map(|field| {
+        let (_, source) = tree.resolve(item, field).filter(|(value, _)| *value == PASSWORD_SAVED)?;
+        let place = if field == Field::GatewayPassword {
+            gateway.clone()?
+        } else {
+            // The gateway sees this password, too, unless it has its own.
+            let shared = gateway.clone().filter(|_| tree.value(item, Field::GatewayLogin) == "connection");
+            format!("{:?} {} {}", item.kind, server(item), shared.unwrap_or_default())
+        };
+        let digest = Sha256::digest(format!("{} {field:?} {place}", item.id));
+        Some((field, password_key(&source.id, field)?, digest.iter().map(|b| format!("{b:02x}")).collect()))
+    });
+    uses.collect()
+}
+
+/// Notes where the passwords of connections that are no longer there went.
+pub(crate) fn remember_deleted(old: &[Item], next: &mut State) {
+    let here: BTreeSet<&str> = next.items.iter().filter(|i| i.kind != ItemKind::Folder).map(|i| i.id.as_str()).collect();
+    next.deleted.retain(|id, _| !here.contains(id.as_str()));
+    let gone: Vec<_> = old.iter().filter(|i| i.kind != ItemKind::Folder && !here.contains(i.id.as_str())).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let tree = Tree::new(old);
+    for item in gone {
+        let uses: BTreeMap<_, _> = password_uses(&tree, item).into_iter().map(|(_, key, hash)| (key, hash)).collect();
+        if !uses.is_empty() {
+            next.deleted.insert(item.id.clone(), uses);
+        }
+    }
+}
+
+/// Makes the items of a backup safe to use, compared with what is there now:
+/// - Commands that are new or different, or would now run for another server, need
+///   a review. What the backup says about that itself doesn't count.
+/// - A connection asks for its password unless it had that same password for the
+///   same server and gateway, now or when it was deleted.
+fn vet(now: &State, items: Vec<Item>) -> Vec<Item> {
+    let mut items = items;
+    let current = Tree::new(&now.items);
+    for item in &mut items {
+        let known = current.get(&item.id).filter(|c| (c.kind == ItemKind::Folder) == (item.kind == ItemKind::Folder));
+        let same = known.filter(|c| own_commands(c) == own_commands(item) && c.kind == item.kind && server(c) == server(item));
+        item.needs_review = same.is_none_or(|c| c.needs_review);
+        // An entry that belongs to nothing we know, or to something of another kind.
+        for field in Field::PASSWORDS {
+            let ours = known.is_some()
+                || (current.get(&item.id).is_none() && password_key(&item.id, field).is_some_and(|k| now.retired.contains(&k)));
+            if let Some(state) = item.own.get_mut(&field).filter(|_| !ours) {
+                *state = PASSWORD_ASK.into();
+            }
+        }
+    }
+
+    let tree = Tree::new(&items);
+    let (mut review, mut ask) = (BTreeSet::new(), Vec::new());
+    for item in items.iter().filter(|i| i.kind != ItemKind::Folder) {
+        let known = current.get(&item.id).filter(|c| c.kind != ItemKind::Folder);
+        // Commands from a folder that itself needs a review are off already.
+        let before = known.map(|c| current.commands(c)).unwrap_or_default();
+        let unseen = |(field, (value, source)): (&Field, &(&str, &Item))| {
+            !source.needs_review && before.get(field).is_none_or(|(old, _)| old != value)
+        };
+        if tree.commands(item).iter().any(unseen) {
+            review.insert(item.id.clone());
+        }
+        let allowed: BTreeMap<String, String> = match known {
+            Some(c) => password_uses(&current, c).into_iter().map(|(_, key, hash)| (key, hash)).collect(),
+            None => now.deleted.get(&item.id).cloned().unwrap_or_default(),
+        };
+        for (field, key, hash) in password_uses(&tree, item) {
+            if allowed.get(&key) != Some(&hash) {
+                ask.push((item.id.clone(), field));
+            }
+        }
+    }
+    let ask: BTreeMap<String, Vec<Field>> = ask.into_iter().fold(BTreeMap::new(), |mut all, (id, field)| {
+        all.entry(id).or_insert_with(Vec::new).push(field);
+        all
+    });
+    for item in &mut items {
+        item.needs_review |= review.contains(&item.id);
+        for field in ask.get(&item.id).into_iter().flatten() {
+            item.own.insert(*field, PASSWORD_ASK.into());
+        }
+    }
+    drop_idle_reviews(&mut items);
+    items
+}
+
+fn new_targets(now: &[Item], then: &[Item]) -> Vec<RestoredTarget> {
+    let (now, tree) = (Tree::new(now), Tree::new(then));
+    let mut out = Vec::new();
+    for item in then.iter().filter(|i| i.kind != ItemKind::Folder) {
+        let known = now.get(&item.id).filter(|c| c.kind != ItemKind::Folder);
+        let mut add = |is_gateway, old: Option<String>, new: Option<String>| {
+            if let Some(new) = new.filter(|n| old.as_ref() != Some(n)) {
+                out.push(RestoredTarget { name: item.name.clone(), is_gateway, old, new });
+            }
+        };
+        add(false, known.map(server), Some(server(item)));
+        let lower = |g: &str| g.to_ascii_lowercase();
+        add(true, known.and_then(|c| gateway(&now, c)).map(lower), gateway(&tree, item).map(lower));
+    }
+    out
+}
+
+fn commands(items: &[Item]) -> Vec<RestoredCommand> {
+    let tree = Tree::new(items);
+    let waiting = items.iter().filter(|i| i.needs_review).flat_map(|i| {
+        let mut all = own_commands(i);
+        all.extend(tree.commands(i).into_iter().map(|(field, (value, _))| (field, value)));
+        all.into_iter().map(|(f, v)| RestoredCommand { name: i.name.clone(), setting: f.title().into(), value: v.into() })
+    });
+    waiting.collect()
+}
+
 #[uniffi::export]
 impl Store {
     pub fn set_backup_policy(&self, policy: BackupPolicy) -> Result<(), CoreError> {
@@ -227,14 +385,17 @@ impl Store {
     pub fn preview_restore(&self, name: String) -> Result<RestorePreview, CoreError> {
         let inner = self.lock();
         let backup = open(&folder(&self.path, &inner.policy), &name)?;
+        let restored = vet(&inner.state, backup.items);
         let index = |items: &[Item]| items.iter().map(|i| (i.id.clone(), i.clone())).collect::<BTreeMap<_, _>>();
-        let (now, then) = (index(&inner.state.items), index(&backup.items));
+        let (now, then) = (index(&inner.state.items), index(&restored));
         let names = |items: &[Item], keep: &dyn Fn(&Item) -> bool| items.iter().filter(|i| keep(i)).map(|i| i.name.clone()).collect();
         Ok(RestorePreview {
-            returning: names(&backup.items, &|i| !now.contains_key(&i.id)),
+            returning: names(&restored, &|i| !now.contains_key(&i.id)),
             removed: names(&inner.state.items, &|i| !then.contains_key(&i.id)),
-            changed: names(&backup.items, &|i| now.get(&i.id).is_some_and(|n| n != i)),
-            weaker: names(&backup.items, &|i| weaker(i, now.get(&i.id))),
+            changed: names(&restored, &|i| now.get(&i.id).is_some_and(|n| n != i)),
+            weaker: names(&restored, &|i| weaker(i, now.get(&i.id))),
+            new_targets: new_targets(&inner.state.items, &restored),
+            commands: commands(&restored),
         })
     }
 
@@ -250,7 +411,7 @@ impl Store {
             backup
         };
         self.commit(true, |state| {
-            state.items = backup.items;
+            state.items = vet(state, backup.items);
             Ok(())
         })
     }
@@ -264,16 +425,23 @@ impl Store {
     }
 
     /// Keychain entries (see `password_key`) that nothing needs any more: not the tree, and not
-    /// any backup. If a backup can't be read this fails, because it may need one.
+    /// any backup. If a backup or a chosen folder can't be read this fails, because
+    /// it may need one: a missing folder can be a disk that isn't plugged in.
     pub fn purgeable_passwords(&self) -> Result<Vec<String>, CoreError> {
         let inner = self.lock();
-        if inner.state.retired.is_empty() {
+        let mut needed = inner.state.saved_passwords();
+        if inner.state.retired.is_subset(&needed) {
             return Ok(Vec::new());
         }
-        let dir = folder(&self.path, &inner.policy);
-        let mut needed = BTreeSet::new();
-        for (name, ..) in list(&dir)? {
-            needed.extend(open(&dir, &name)?.saved_passwords());
+        if let Some(chosen) = &inner.policy.folder {
+            fs::read_dir(chosen)?;
+        }
+        // The usual folder counts as well: it keeps its backups when another is chosen.
+        let usual = folder(&self.path, &BackupPolicy::default());
+        for dir in BTreeSet::from([usual, folder(&self.path, &inner.policy)]) {
+            for (name, ..) in list(&dir)? {
+                needed.extend(open(&dir, &name)?.saved_passwords());
+            }
         }
         Ok(inner.state.retired.difference(&needed).cloned().collect())
     }
@@ -282,6 +450,10 @@ impl Store {
     pub fn passwords_purged(&self, keys: Vec<String>) -> Result<(), CoreError> {
         self.commit(false, |state| {
             state.retired.retain(|key| !keys.contains(key));
+            for uses in state.deleted.values_mut() {
+                uses.retain(|key, _| !keys.contains(key));
+            }
+            state.deleted.retain(|_, uses| !uses.is_empty());
             Ok(())
         })
     }

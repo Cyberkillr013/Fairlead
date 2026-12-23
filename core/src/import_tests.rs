@@ -170,13 +170,13 @@ fn whatever_can_run_something_is_off_until_reviewed() {
     let (f, a) = (id(&p, "F"), id(&p, "a"));
     let get = |field| store.effective(a.clone()).unwrap()[&field].clone();
     assert_eq!((get(Field::OpeningCommand), get(Field::SshOptions), get(Field::ToolAfter)), Default::default());
-    assert_eq!(store.pending_review(a.clone()).len(), 3);
-    store.mark_reviewed(a.clone()).unwrap();
-    assert_eq!((get(Field::SshOptions), get(Field::OpeningCommand)), ("Compression=yes".into(), "".into()));
-    let pending = store.pending_review(a.clone());
-    assert_eq!(pending.iter().map(|p| (p.field, p.source_id.clone())).collect::<Vec<_>>(), [(Field::OpeningCommand, f.clone())]);
-    store.mark_reviewed(f).unwrap();
-    assert_eq!(get(Field::OpeningCommand), "uptime");
+    let shown = store.pending_review(a.clone());
+    let list: Vec<_> = shown.iter().map(|p| (p.field, p.source_id.as_str())).collect();
+    let want = [(Field::SshOptions, &a), (Field::ToolAfter, &a), (Field::OpeningCommand, &f), (Field::ToolBefore, &f)];
+    assert_eq!(list, want.map(|(f, id)| (f, id.as_str())), "all of the folder's, not just what a inherits");
+    store.mark_reviewed(a.clone(), shown).unwrap();
+    assert_eq!((get(Field::SshOptions), get(Field::OpeningCommand)), ("Compression=yes".into(), "uptime".into()));
+    assert!(store.pending_review(f).is_empty());
     assert!(store.effective(id(&p, "plain")).unwrap()[&Field::ToolBefore].is_empty(), "it didn't inherit in mRemoteNG");
 }
 
@@ -422,4 +422,55 @@ fn opens_files_made_by_mremoteng() {
         assert_eq!(unread, 0, "{name}");
         assert!(p.folder_count() > 0 && p.password_count() > 0, "{name}");
     }
+}
+
+#[test]
+fn a_small_file_cannot_use_up_the_memory() {
+    // Long folder settings and very many children: once 2 GB from 1 MB.
+    let long = "x".repeat(100_000);
+    let children = "<Node Name=\"a\"/>".repeat(MAX_ITEMS + 1);
+    let folder = |more: &str, inside: &str| {
+        format!("<Node Name=\"f\" Type=\"Container\" SSHTunnelConnectionName=\"{long}\" Descr=\"{long}\" {more}>{inside}</Node>")
+    };
+    let result = open(&file(&folder("", &children))).unwrap().unlock("".into());
+    assert!(matches!(result, Err(ImportError::Unsupported { .. })));
+
+    let child = "<Node Name=\"a\" Hostname=\"a.example\" InheritDescription=\"true\" InheritSSHTunnelConnectionName=\"true\"/>";
+    let result = open(&file(&folder("", &child.repeat(20_000)))).unwrap().unlock("".into());
+    assert!(matches!(result, Err(ImportError::Unsupported { .. })), "the notes alone would be 200 MB");
+}
+
+#[test]
+fn absurd_amounts_of_decryption_are_refused() {
+    let slow = Scheme::Aead { engine: Engine_::Aes, mode: Mode::Gcm, iterations: 200_000 };
+    let text = format!(
+        "<Connections EncryptionEngine=\"AES\" BlockCipherMode=\"GCM\" KdfIterations=\"200000\" Protected=\"{}\" ConfVersion=\"2.8\">{}</Connections>",
+        encrypt(slow, "ThisIsNotProtected", DEFAULT_PASSWORD),
+        node("a", "Password=\"AAAA\"").repeat(6000)
+    );
+    let started = std::time::Instant::now();
+    let error = open(&text).unwrap().unlock("".into()).err().unwrap().to_string();
+    assert!(error.contains("too long"), "{error}");
+    assert!(started.elapsed().as_secs() < 60);
+}
+
+#[test]
+fn unlocking_can_be_cancelled() {
+    let slow = Scheme::Aead { engine: Engine_::Aes, mode: Mode::Gcm, iterations: 100_000 };
+    let text = format!(
+        "<Connections EncryptionEngine=\"AES\" BlockCipherMode=\"GCM\" KdfIterations=\"100000\" Protected=\"{}\" ConfVersion=\"2.8\">{}</Connections>",
+        encrypt(slow, "ThisIsNotProtected", DEFAULT_PASSWORD),
+        node("a", &format!("Password=\"{}\"", "A".repeat(100))).repeat(9000)
+    );
+    let f = open(&text).unwrap();
+    std::thread::scope(|scope| {
+        let unlock = scope.spawn(|| f.unlock("".into()).err());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!unlock.is_finished());
+        let started = std::time::Instant::now();
+        f.cancel();
+        assert_eq!(unlock.join().unwrap(), Some(ImportError::Cancelled));
+        assert!(started.elapsed().as_secs() < 3);
+    });
+    assert_eq!(f.unlock("".into()).err(), Some(ImportError::Cancelled));
 }

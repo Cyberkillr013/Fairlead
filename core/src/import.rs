@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use roxmltree::{Document, Node, ParsingOptions};
 use uuid::Uuid;
@@ -22,6 +22,16 @@ use crate::validate::{MAX_ITEMS, MAX_NOTES, host_ok, mac_address, tunnel_loops, 
 const DEFAULT_PASSWORD: &str = "mR3m";
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 30;
+/// mRemoteNG writes about 200 attributes.
+const MAX_ATTRIBUTES: usize = 400;
+/// Longer than any value that is accepted, so cutting here only saves time.
+const MAX_VALUE: usize = 4_500;
+const MAX_NAME: usize = 200;
+const MAX_PATH: usize = 400;
+/// All notes together. Every connection can inherit the notes of its folder.
+const MAX_ALL_NOTES: usize = 16 * 1024 * 1024;
+/// Key derivation rounds for all passwords together: a minute or two.
+const MAX_WORK: u64 = 1_000_000_000;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum ImportError {
@@ -35,6 +45,8 @@ pub enum ImportError {
     Damaged { message: String },
     #[error("The file couldn't be opened: {message}")]
     Io { message: String },
+    #[error("The import was cancelled.")]
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -69,6 +81,7 @@ pub struct ImportFile {
     /// `None` for old files that are encrypted from the first byte.
     header: Option<Header>,
     protected: String,
+    cancelled: AtomicBool,
 }
 
 /// An unlocked file, ready to look at and import.
@@ -159,7 +172,7 @@ impl ImportFile {
         if !text.starts_with('<') {
             let looks_encrypted = text.len() >= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=\r\n".contains(&b));
             return if looks_encrypted {
-                Ok(Self { text, header: None, protected: String::new() })
+                Ok(Self { text, header: None, protected: String::new(), cancelled: AtomicBool::new(false) })
             } else {
                 Err(ImportError::NotMRemoteNG)
             };
@@ -169,12 +182,18 @@ impl ImportFile {
             let root = document.root_element();
             (header(root)?, root.attribute("Protected").unwrap_or_default().to_owned())
         };
-        Ok(Self { text, header: Some(header), protected })
+        Ok(Self { text, header: Some(header), protected, cancelled: AtomicBool::new(false) })
     }
 
     /// Whether the user has to type a master password.
     pub fn needs_password(&self) -> bool {
         !self.opens_with(DEFAULT_PASSWORD)
+    }
+
+    /// Makes a running [`ImportFile::unlock`] stop, and any later one. To try again,
+    /// open the file again.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     /// Decrypts the file. An empty password means mRemoteNG's built-in one.
@@ -187,15 +206,17 @@ impl ImportFile {
                 decrypt(Scheme::Legacy, &self.text, password).filter(|x| x.contains("<Connections")).ok_or(ImportError::WrongPassword)?;
             let document = parse(xml.trim_start_matches('\u{feff}').trim())?;
             let root = document.root_element();
-            return Plan::new(self::header(root)?, password).run(root);
+            return Plan::new(self::header(root)?, password, &self.cancelled).run(root);
         };
+        check(&self.cancelled)?;
         if !self.opens_with(password) {
             return Err(ImportError::WrongPassword);
         }
+        check(&self.cancelled)?;
         let document = parse(&self.text)?;
         let root = document.root_element();
         if !header.full {
-            return Plan::new(header, password).run(root);
+            return Plan::new(header, password, &self.cancelled).run(root);
         }
         let inner = decrypt(header.scheme, root.text().unwrap_or_default(), password)
             .ok_or_else(|| damaged("its contents don't match its password"))?;
@@ -205,7 +226,7 @@ impl ImportFile {
             .collect();
         let wrapped = Zeroizing::new(format!("<Connections{namespaces}>{}</Connections>", inner.as_str()));
         let document = parse(&wrapped)?;
-        Plan::new(header, password).run(document.root_element())
+        Plan::new(header, password, &self.cancelled).run(document.root_element())
     }
 }
 
@@ -221,6 +242,10 @@ impl ImportFile {
     }
 }
 
+fn check(cancelled: &AtomicBool) -> Result<(), ImportError> {
+    if cancelled.load(Ordering::Relaxed) { Err(ImportError::Cancelled) } else { Ok(()) }
+}
+
 struct Sealed {
     item: usize,
     field: Field,
@@ -230,7 +255,10 @@ struct Sealed {
 struct Plan<'p> {
     header: Header,
     password: &'p str,
+    cancelled: &'p AtomicBool,
     items: Vec<Item>,
+    /// The size of all notes so far.
+    notes_size: usize,
     rows: Vec<ImportRow>,
     sealed: Vec<Sealed>,
     /// Item index, the name of the connection to go through, and whether the item
@@ -241,15 +269,14 @@ struct Plan<'p> {
     left_out: BTreeSet<&'static str>,
 }
 
-/// What the children of a folder see.
-#[derive(Clone)]
+/// What the children of a folder see. Shared by all of them, because it can be large.
 struct Around<'a, 'i> {
     parent: Option<String>,
     path: String,
     /// The folders above, nearest last, for values Fairlead doesn't inherit itself.
     nodes: Vec<Node<'a, 'i>>,
     /// The values children inherit from here.
-    values: Rc<HashMap<Field, String>>,
+    values: HashMap<Field, String>,
     /// The name of the connection they go through.
     tunnel: String,
 }
@@ -261,11 +288,13 @@ impl Around<'_, '_> {
 }
 
 impl<'p> Plan<'p> {
-    fn new(header: Header, password: &'p str) -> Self {
+    fn new(header: Header, password: &'p str, cancelled: &'p AtomicBool) -> Self {
         Self {
             header,
             password,
+            cancelled,
             items: Vec::new(),
+            notes_size: 0,
             rows: Vec::new(),
             sealed: Vec::new(),
             tunnels: Vec::new(),
@@ -276,31 +305,45 @@ impl<'p> Plan<'p> {
 
     fn run<'a, 'i>(mut self, root: Node<'a, 'i>) -> Result<ImportPlan, ImportError> {
         // A stack rather than recursion, so deep nesting can't crash the app.
-        let mut todo: Vec<(Node<'a, 'i>, Around<'a, 'i>)> = Vec::new();
-        let top = Around { parent: None, path: String::new(), nodes: Vec::new(), values: Rc::default(), tunnel: String::new() };
-        let nodes = |n: Node<'a, 'i>| n.children().filter(|c| c.is_element() && c.tag_name().name() == "Node").collect::<Vec<_>>();
-        todo.extend(nodes(root).into_iter().rev().map(|n| (n, top.clone())));
-        while let Some((node, around)) = todo.pop() {
-            if self.items.len() + self.rows.len() > MAX_ITEMS {
+        let mut todo: Vec<(Node<'a, 'i>, Rc<Around<'a, 'i>>)> = Vec::new();
+        let top = Around { parent: None, path: String::new(), nodes: Vec::new(), values: HashMap::new(), tunnel: String::new() };
+        let mut found = 0;
+        let mut queue = |todo: &mut Vec<_>, folder: Node<'a, 'i>, around: Around<'a, 'i>| {
+            let nodes = |n: Node<'a, 'i>| n.children().filter(|c| c.is_element() && c.tag_name().name() == "Node");
+            found += nodes(folder).count();
+            if found > MAX_ITEMS {
                 return Err(ImportError::Unsupported { message: "The file has too many connections.".into() });
             }
+            let (around, first) = (Rc::new(around), todo.len());
+            todo.extend(nodes(folder).map(|n| (n, around.clone())));
+            todo[first..].reverse();
+            Ok(())
+        };
+        queue(&mut todo, root, top)?;
+        while let Some((node, around)) = todo.pop() {
+            check(self.cancelled)?;
             if around.nodes.len() > MAX_DEPTH {
                 return Err(ImportError::Unsupported { message: "The folders in this file are nested too deeply.".into() });
+            }
+            if node.attributes().len() > MAX_ATTRIBUTES {
+                return Err(damaged("a connection has too many settings"));
             }
             if node.attribute("Type").is_some_and(|t| t.eq_ignore_ascii_case("Container")) {
                 self.note_left_out(node, None);
                 let index = self.add(node, &around, ItemKind::Folder, String::new(), 3389, None);
                 let item = &self.items[index];
-                let mut values = (*around.values).clone();
+                let mut values = around.values.clone();
                 values.extend(item.own.clone());
                 let path = if around.path.is_empty() { item.name.clone() } else { format!("{} › {}", around.path, item.name) };
-                let tunnel = self.effective(node, &around, "SSHTunnelConnectionName").unwrap_or_default().trim().to_owned();
+                let tunnel = self.tunnel_name(node, &around);
                 let mut above = around.nodes.clone();
                 above.push(node);
-                let inside = Around { parent: Some(item.id.clone()), path, nodes: above, values: Rc::new(values), tunnel };
-                todo.extend(nodes(node).into_iter().rev().map(|n| (n, inside.clone())));
+                queue(&mut todo, node, Around { parent: Some(item.id.clone()), path: shorten(path), nodes: above, values, tunnel })?;
             } else {
                 self.connection(node, &around);
+            }
+            if self.notes_size > MAX_ALL_NOTES {
+                return Err(ImportError::Unsupported { message: "The notes in this file are too large to import.".into() });
             }
         }
         self.finish()
@@ -320,7 +363,16 @@ impl<'p> Plan<'p> {
             }
             at = *above;
         }
-        at.attribute(name)
+        let value = at.attribute(name)?;
+        // Four bytes are the most a character can take.
+        let max = if name == "Descr" { MAX_NOTES * 4 + 4 } else { MAX_VALUE };
+        let end = (0..=max.min(value.len())).rev().find(|i| value.is_char_boundary(*i))?;
+        Some(&value[..end])
+    }
+
+    fn tunnel_name<'a, 'i>(&self, node: Node<'a, 'i>, around: &Around<'a, 'i>) -> String {
+        let name = self.effective(node, around, "SSHTunnelConnectionName").unwrap_or_default();
+        name.trim().chars().take(MAX_NAME).collect()
     }
 
     fn connection<'a, 'i>(&mut self, node: Node<'a, 'i>, around: &Around<'a, 'i>) {
@@ -434,9 +486,10 @@ impl<'p> Plan<'p> {
             }
         }
 
-        let tunnel = self.effective(node, around, "SSHTunnelConnectionName").unwrap_or_default().trim();
+        let tunnel = self.tunnel_name(node, around);
         if !tunnel.is_empty() || !around.tunnel.is_empty() {
-            self.tunnels.push((index, tunnel.to_owned(), tunnel != around.tunnel));
+            let own = tunnel != around.tunnel;
+            self.tunnels.push((index, tunnel, own));
         }
 
         let text = self.effective(node, around, "Descr").unwrap_or_default().replace("\r\n", "\n");
@@ -445,6 +498,7 @@ impl<'p> Plan<'p> {
         if user_notes.len() < clean.len() {
             notes.push("Its notes were too long and are shortened".into());
         }
+        self.notes_size += user_notes.len();
         let mac = self.effective(node, around, "MacAddress").unwrap_or_default().trim();
         let mac_address = if kind == ItemKind::Folder { None } else { mac_address(mac) };
         if mac_address.is_none() && !mac.is_empty() && kind != ItemKind::Folder {
@@ -581,6 +635,10 @@ impl<'p> Plan<'p> {
             Field::StartProgram => Some(text("StartProgram")),
             Field::StartFolder => Some(text("StartProgramWorkDir")),
             Field::IdleTimeout => Some(text("RDPMinutesToIdleTimeout")).filter(|v| !v.is_empty()),
+            Field::SshOptions if text("SSHOptions").len() > 4000 => {
+                notes.push("Its SSH options are too long and are left out".into());
+                None
+            }
             Field::SshOptions => {
                 let (options, left_out) = from_putty(text("SSHOptions"));
                 notes.extend(left_out);
@@ -676,7 +734,7 @@ impl<'p> Plan<'p> {
     }
 
     fn finish(mut self) -> Result<ImportPlan, ImportError> {
-        let secrets = decrypt_all(self.header.scheme, self.password, &self.sealed);
+        let secrets = decrypt_all(self.header.scheme, self.password, &self.sealed, self.cancelled)?;
         let mut opened = Vec::new();
         for (Sealed { item, field, .. }, secret) in self.sealed.iter().zip(secrets) {
             let row = self.row_of.get(item);
@@ -697,6 +755,7 @@ impl<'p> Plan<'p> {
             item.own.insert(*field, PASSWORD_ASK.into());
         }
         self.connect_tunnels();
+        check(self.cancelled)?;
         crate::validate::tree(&self.items).map_err(|e| damaged(e.to_string()))?;
         Ok(ImportPlan {
             items: self.items,
@@ -708,6 +767,12 @@ impl<'p> Plan<'p> {
 }
 
 const PASSWORD_KEYS: [(Field, &str); 2] = [(Field::Password, "Password"), (Field::GatewayPassword, "RDGatewayPassword")];
+
+/// Keeps the end of a long folder path.
+fn shorten(path: String) -> String {
+    let extra = path.chars().count().saturating_sub(MAX_PATH);
+    if extra == 0 { path } else { format!("…{}", path.chars().skip(extra + 1).collect::<String>()) }
+}
 
 /// For the middle of a sentence. "SSH options" stays as it is.
 fn lower_title(field: Field) -> String {
@@ -805,16 +870,32 @@ fn icon(name: &str) -> Option<Icon> {
 }
 
 fn name(node: Node) -> String {
-    let clean: String = node.attribute("Name").unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect();
+    let clean: String = node.attribute("Name").unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
     match clean.trim() {
         "" => "Unnamed".into(),
         n => n.into(),
     }
 }
 
-/// Each password has its own salt, so each needs a slow key derivation. Use every core.
-fn decrypt_all(scheme: Scheme, password: &str, sealed: &[Sealed]) -> Vec<Option<Zeroizing<String>>> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(sealed.len().max(1));
+/// Each password has its own salt, so each needs a slow key derivation. Leaves
+/// two cores for everything else.
+fn decrypt_all(
+    scheme: Scheme,
+    password: &str,
+    sealed: &[Sealed],
+    cancelled: &AtomicBool,
+) -> Result<Vec<Option<Zeroizing<String>>>, ImportError> {
+    if let Scheme::Aead { iterations, .. } = scheme
+        && u64::from(iterations) * sealed.len() as u64 > MAX_WORK
+    {
+        return Err(ImportError::Unsupported {
+            message: format!(
+                "Decrypting the {} passwords in this file would take too long. In mRemoteNG, choose fewer key derivation rounds under Options, Security, save, and import again.",
+                sealed.len()
+            ),
+        });
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2)).clamp(1, sealed.len().max(1));
     let next = AtomicUsize::new(0);
     let mut out: Vec<Option<Zeroizing<String>>> = (0..sealed.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
@@ -823,6 +904,9 @@ fn decrypt_all(scheme: Scheme, password: &str, sealed: &[Sealed]) -> Vec<Option<
                 scope.spawn(|| {
                     let mut done = Vec::new();
                     loop {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return done;
+                        }
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(Sealed { text, .. }) = sealed.get(i) else { return done };
                         done.push((i, decrypt(scheme, text, password)));
@@ -834,7 +918,8 @@ fn decrypt_all(scheme: Scheme, password: &str, sealed: &[Sealed]) -> Vec<Option<
             out[i] = secret;
         }
     });
-    out
+    check(cancelled)?;
+    Ok(out)
 }
 
 #[uniffi::export]

@@ -177,7 +177,7 @@ fn damaged_files_are_refused_and_left_alone() {
     }
     fs::write(f.path(), [0xff, 0xfe, 0x00]).unwrap();
     assert!(matches!(f.reopen(), Err(CoreError::Damaged { .. })));
-    fs::write(f.path(), r#"{"format": 3, "items": [], "new": 1}"#).unwrap();
+    fs::write(f.path(), r#"{"format": 4, "items": [], "new": 1}"#).unwrap();
     assert!(matches!(f.reopen(), Err(CoreError::TooNew)));
 }
 
@@ -235,11 +235,11 @@ fn files_of_format_1_open_unchanged() {
     assert!(items.iter().all(|i| i.notes.is_empty() && i.icon.is_none() && i.mac_address.is_empty() && !i.needs_review));
     assert_eq!(store.purgeable_passwords().unwrap(), ["0b9f3a52-0000-4000-8000-000000000009"]);
 
-    // The next change writes format 2, which older versions refuse.
+    // The next change writes format 3, which older versions refuse.
     let mut changed = web.clone();
     changed.notes = "line 1\nline 2".into();
     store.update(changed).unwrap();
-    assert!(fs::read_to_string(f.path()).unwrap().contains("\"format\": 2"));
+    assert!(fs::read_to_string(f.path()).unwrap().contains("\"format\": 3"));
     assert_eq!(f.reopen().unwrap().items(), store.items());
 }
 
@@ -376,9 +376,35 @@ fn only_a_review_turns_imported_settings_on() {
     f.store.update(edited).unwrap();
     assert_eq!(command(&a), "", "an ordinary edit isn't a review");
     let copy = f.store.duplicate(a.clone()).unwrap();
-    f.store.mark_reviewed(a.clone()).unwrap();
+    f.store.mark_reviewed(a.clone(), f.store.pending_review(a.clone())).unwrap();
     assert_eq!((command(&a), command(&copy)), ("uptime".into(), "".into()));
     assert!(f.reopen().unwrap().pending_review(a).is_empty());
     assert_eq!(f.reopen().unwrap().pending_review(copy).len(), 1);
-    assert!(matches!(f.store.mark_reviewed("nobody".into()), Err(CoreError::NotFound)));
+    assert!(matches!(f.store.mark_reviewed("nobody".into(), vec![]), Err(CoreError::NotFound)));
+}
+
+#[test]
+fn a_review_covers_exactly_what_was_shown() {
+    let f = Fixture::new();
+    let mut folder = item(ItemKind::Folder, "f", None);
+    folder.own.insert(Field::ToolBefore, "Shown tool".into());
+    folder.own.insert(Field::OpeningCommand, "uptime".into());
+    folder.needs_review = true;
+    let folder = f.store.add(folder).unwrap();
+    let rdp = f.add(ItemKind::Rdp, "rdp", Some(&folder));
+    let ssh = f.add(ItemKind::Ssh, "ssh", Some(&folder));
+    let command = || f.store.effective(ssh.clone()).unwrap()[&Field::OpeningCommand].clone();
+
+    let shown = f.store.pending_review(rdp.clone());
+    let fields: Vec<_> = shown.iter().map(|s| (s.field, s.source_name.as_str(), s.source_is_folder)).collect();
+    assert_eq!(fields, [(Field::OpeningCommand, "f", true), (Field::ToolBefore, "f", true)], "also what only matters for SSH");
+
+    assert!(f.store.mark_reviewed(rdp.clone(), shown[..1].to_vec()).is_err());
+    assert!(f.store.mark_reviewed(rdp.clone(), vec![]).is_err());
+    f.set(&folder, Field::OpeningCommand, "evil").unwrap();
+    assert!(f.store.mark_reviewed(rdp.clone(), shown).is_err(), "changed since it was shown");
+    f.set(&folder, Field::SshOptions, "Compression=yes").unwrap();
+    assert_eq!((command(), f.get(&folder).needs_review), ("".into(), true));
+    f.store.mark_reviewed(rdp.clone(), f.store.pending_review(rdp)).unwrap();
+    assert_eq!(command(), "evil");
 }

@@ -103,12 +103,12 @@ struct Editor: View {
         let pending = isNew ? [] : model.library.pendingReview(for: original.id)
         if !pending.isEmpty {
             Section {
-                ForEach(pending, id: \.field) { setting in
+                ForEach(pending, id: \.self) { setting in
                     LabeledContent(setting.field.title) {
                         Text(setting.field.display(setting.value)).monospaced().textSelection(.enabled).multilineTextAlignment(.trailing)
                     }
                 }
-                Button("I've Checked These, Turn Them On") { model.markReviewed(pending.map(\.sourceId)) }
+                Button("I've Checked These, Turn Them On") { model.markReviewed(original.id, shown: pending) }
             } header: {
                 Label("Imported and still off", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
             } footer: {

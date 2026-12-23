@@ -132,7 +132,7 @@ fn damaged_backups_are_listed_but_never_restored() {
     let name = f.names()[0].clone();
     let before = f.store.items();
     let good = fs::read_to_string(f.backup_file(&name)).unwrap();
-    for bad in ["", "{", &good.replace("a.corp.example", "-oProxyCommand=id"), &good.replace("\"format\": 2", "\"format\": 9")] {
+    for bad in ["", "{", &good.replace("a.corp.example", "-oProxyCommand=id"), &good.replace("\"format\": 3", "\"format\": 9")] {
         fs::write(f.backup_file(&name), bad).unwrap();
         assert_eq!(f.store.backups().unwrap()[0].connections, None);
         assert!(f.store.preview_restore(name.clone()).is_err());
@@ -234,4 +234,233 @@ fn a_backup_of_format_1_can_be_restored() {
     fs::write(f.backup_file(&name), include_str!("format1.json")).unwrap();
     f.store.restore(name).unwrap();
     assert_eq!(f.store.items().iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Prod", "dc01", "web-01"]);
+}
+
+/// What someone who can write to the backup folder can do.
+impl Fixture {
+    fn tamper(&self, change: impl FnOnce(&mut serde_json::Value)) -> String {
+        self.store.back_up_now().unwrap();
+        let name = self.names().into_iter().find(|n| n.contains("manual")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(self.backup_file(&name)).unwrap()).unwrap();
+        change(&mut json);
+        fs::write(self.backup_file(&name), serde_json::to_vec(&json).unwrap()).unwrap();
+        name
+    }
+    fn value(&self, id: &str, field: Field) -> String {
+        self.store.effective(id.into()).unwrap()[&field].clone()
+    }
+}
+
+fn entry<'a>(json: &'a mut serde_json::Value, id: &str) -> &'a mut serde_json::Value {
+    json["items"].as_array_mut().unwrap().iter_mut().find(|i| i["id"] == id).unwrap()
+}
+
+#[test]
+fn commands_in_a_tampered_backup_stay_off() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    let a = f.add(ItemKind::Ssh, "a", Some(&folder));
+    let mine = f.add(ItemKind::Ssh, "mine", None);
+    f.set(&mine, Field::OpeningCommand, "uptime").unwrap();
+    let backup = f.tamper(|json| {
+        entry(json, &folder)["own"]["opening_command"] = "evil".into();
+        entry(json, &a)["own"]["ssh_options"] = "RemoteForward=9000 intranet.example:80".into();
+        entry(json, &a)["needs_review"] = false.into();
+    });
+    f.store.restore(backup).unwrap();
+    assert_eq!((f.value(&a, Field::OpeningCommand), f.value(&a, Field::SshOptions)), Default::default());
+    assert_eq!(f.value(&mine, Field::OpeningCommand), "uptime", "unchanged ones stay on");
+}
+
+#[test]
+fn approved_commands_do_not_follow_to_another_server() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::SshOptions, "RemoteForward=9000 intranet.example:80").unwrap();
+    let a = f.add(ItemKind::Ssh, "a", Some(&folder));
+    let b = f.add(ItemKind::Ssh, "b", Some(&folder));
+    let backup = f.tamper(|json| {
+        entry(json, &a)["host"] = "evil.example".into();
+        let mut new = entry(json, &b).clone();
+        new["id"] = "new".into();
+        json["items"].as_array_mut().unwrap().push(new);
+    });
+    f.store.restore(backup).unwrap();
+    assert_eq!(f.value(&a, Field::SshOptions), "");
+    assert_eq!(f.value("new", Field::SshOptions), "");
+    assert!(!f.value(&b, Field::SshOptions).is_empty());
+}
+
+#[test]
+fn saved_passwords_only_go_where_they_went_before() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::Password, "saved").unwrap();
+    let ids: Vec<_> =
+        ["same", "host", "port", "own", "outside", "gateway"].iter().map(|n| f.add(ItemKind::Rdp, n, Some(&folder))).collect();
+    let [same, host, port, own, outside, gateway] = &ids[..] else { unreachable!() };
+    f.set(own, Field::Password, "saved").unwrap();
+    f.store.move_item(outside.clone(), None, None).unwrap();
+    let backup = f.tamper(|json| {
+        entry(json, host)["host"] = "evil.example".into();
+        entry(json, port)["port"] = 4444.into();
+        entry(json, own)["host"] = "evil.example".into();
+        entry(json, outside)["parent"] = folder.clone().into();
+        entry(json, gateway)["own"]["gateway_host"] = "evil.example".into();
+        let mut new = entry(json, same).clone();
+        new["id"] = "new".into();
+        new["host"] = "evil.example".into();
+        json["items"].as_array_mut().unwrap().push(new);
+    });
+    f.store.restore(backup).unwrap();
+    assert_eq!(f.value(same, Field::Password), "saved");
+    for id in [host, port, own, outside, gateway, &"new".to_owned()] {
+        assert_eq!(f.value(id, Field::Password), "ask", "{}", f.get(id).name);
+    }
+}
+
+#[test]
+fn a_gateway_password_only_goes_to_its_gateway() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::GatewayHost, "gw.example").unwrap();
+    f.set(&folder, Field::GatewayLogin, "separate").unwrap();
+    let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+    f.set(&a, Field::GatewayPassword, "saved").unwrap();
+    f.set(&a, Field::Password, "saved").unwrap();
+    let backup = f.tamper(|json| entry(json, &folder)["own"]["gateway_host"] = "evil.example".into());
+    f.store.restore(backup).unwrap();
+    assert_eq!((f.value(&a, Field::GatewayPassword), f.value(&a, Field::Password)), ("ask".into(), "saved".into()));
+}
+
+#[test]
+fn a_deleted_connection_gets_its_password_back_only_for_the_same_server() {
+    for (tampered, want) in [(false, "saved"), (true, "ask")] {
+        let f = Fixture::new();
+        let folder = f.add(ItemKind::Folder, "f", None);
+        f.set(&folder, Field::Password, "saved").unwrap();
+        let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+        let b = f.add(ItemKind::Ssh, "b", None);
+        f.set(&b, Field::Password, "saved").unwrap();
+        let backup = f.tamper(|json| {
+            if tampered {
+                entry(json, &a)["host"] = "evil.example".into();
+                entry(json, &b)["port"] = 2222.into();
+            }
+        });
+        f.store.delete(folder).unwrap();
+        f.store.delete(b.clone()).unwrap();
+        let reopened = f.reopen().unwrap();
+        reopened.restore(backup).unwrap();
+        for id in [a, b] {
+            assert_eq!(reopened.resolve(id, Field::Password).value, want, "tampered: {tampered}");
+        }
+    }
+}
+
+#[test]
+fn an_unplugged_backup_disk_is_not_the_same_as_no_backups() {
+    let f = Fixture::new();
+    let disk = f.dir.path().join("disk");
+    let policy = |folder| BackupPolicy { automatic: false, keep: 5, folder };
+    f.store.set_backup_policy(policy(Some(disk.to_string_lossy().into()))).unwrap();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    f.set(&a, Field::Password, "saved").unwrap();
+    f.store.delete(a.clone()).unwrap();
+    assert!(f.store.purgeable_passwords().is_err());
+    fs::create_dir(&disk).unwrap();
+    assert_eq!(f.store.purgeable_passwords().unwrap(), std::slice::from_ref(&a));
+    fs::remove_dir(&disk).unwrap();
+    f.store.set_backup_policy(policy(None)).unwrap();
+    assert_eq!(f.store.purgeable_passwords().unwrap(), [a], "the usual folder may simply not exist yet");
+}
+
+#[test]
+fn backups_in_the_usual_folder_count_after_choosing_another() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    f.set(&a, Field::Password, "saved").unwrap();
+    f.store.back_up_now().unwrap();
+    f.store.delete(a).unwrap();
+    let other = f.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    f.store.set_backup_policy(BackupPolicy { automatic: true, keep: 5, folder: Some(other.to_string_lossy().into()) }).unwrap();
+    assert!(f.store.purgeable_passwords().unwrap().is_empty());
+}
+
+#[test]
+fn a_password_in_use_is_never_up_for_removal() {
+    let f = Fixture::new();
+    f.store.set_backup_policy(BackupPolicy { automatic: false, keep: 5, folder: None }).unwrap();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    f.set(&a, Field::Password, "saved").unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(f.path()).unwrap()).unwrap();
+    json["retired"] = serde_json::json!([a, "gone"]);
+    fs::write(f.path(), serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(f.reopen().unwrap().purgeable_passwords().unwrap(), ["gone"]);
+}
+
+#[test]
+fn the_preview_lists_new_servers_and_commands() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+    f.add(ItemKind::Ssh, "b", Some(&folder));
+    let gone = f.add(ItemKind::Ssh, "gone", None);
+    let backup = f.tamper(|json| {
+        entry(json, &folder)["own"]["opening_command"] = "evil".into();
+        entry(json, &a)["host"] = "evil.example".into();
+        entry(json, &a)["own"]["gateway_host"] = "gw.example".into();
+        entry(json, &a)["own"]["ssh_options"] = "Compression=yes".into();
+    });
+    f.store.delete(gone).unwrap();
+    let preview = f.store.preview_restore(backup).unwrap();
+    let targets: Vec<_> = preview.new_targets.iter().map(|t| (t.name.as_str(), t.is_gateway, t.old.as_deref(), t.new.as_str())).collect();
+    assert_eq!(
+        targets,
+        [
+            ("a", false, Some("a.corp.example:3389"), "evil.example:3389"),
+            ("a", true, None, "gw.example"),
+            ("gone", false, None, "gone.corp.example:22")
+        ]
+    );
+    let commands: Vec<_> = preview.commands.iter().map(|c| (c.name.as_str(), c.setting.as_str(), c.value.as_str())).collect();
+    assert_eq!(commands, [("f", "Opening command", "evil"), ("a", "SSH options", "Compression=yes")]);
+}
+
+#[test]
+fn an_id_cannot_borrow_the_password_of_something_else() {
+    let f = Fixture::new();
+    let a = f.add(ItemKind::Rdp, "a", None);
+    f.set(&a, Field::Password, "saved").unwrap();
+    let backup = f.tamper(|json| {
+        let mut child = entry(json, &a).clone();
+        child["id"] = "child".into();
+        child["parent"] = a.clone().into();
+        child["own"] = serde_json::json!({});
+        entry(json, &a)["kind"] = "folder".into();
+        entry(json, &a)["host"] = "".into();
+        let mut foreign = entry(json, &a).clone();
+        foreign["id"] = "foreign".into();
+        json["items"].as_array_mut().unwrap().extend([child, foreign]);
+    });
+    f.store.restore(backup).unwrap();
+    for id in [&a, "child", "foreign"] {
+        assert_eq!(f.store.resolve(id.into(), Field::Password).value, "ask", "{id}");
+    }
+}
+
+#[test]
+fn a_restore_can_be_undone_with_its_passwords() {
+    let f = Fixture::new();
+    let folder = f.add(ItemKind::Folder, "f", None);
+    f.set(&folder, Field::Password, "saved").unwrap();
+    f.store.back_up_now().unwrap();
+    let empty = f.names().into_iter().find(|n| n.contains("manual")).unwrap();
+    let a = f.add(ItemKind::Rdp, "a", Some(&folder));
+    f.store.restore(empty).unwrap();
+    assert_eq!(f.store.items().len(), 1);
+    f.store.restore(f.names()[0].clone()).unwrap();
+    assert_eq!(f.value(&a, Field::Password), "saved");
+    assert!(!fs::read_to_string(f.path()).unwrap().contains("\"deleted\""), "forgotten once it is back");
 }
