@@ -32,8 +32,11 @@ public final class FileOffer: @unchecked Sendable {
     /// "report.pdf" or "3 items".
     public let title: String
 
-    private let lock = NSLock()
+    /// Held while reading, which can take long on a slow disk. Never taken on the main thread.
+    private let reading = NSLock()
     private var open: [(index: Int, file: Int32)] = []
+    /// For the numbers below, only ever held for a moment.
+    private let lock = NSLock()
     private var sent: [Int: UInt64] = [:]
     private var finished: Set<Int> = []
     private var bytes: UInt64 = 0, closed = false
@@ -76,7 +79,7 @@ public final class FileOffer: @unchecked Sendable {
         title = urls.count == 1 ? entries[0].name : "\(urls.count) items"
     }
 
-    deinit { close() }
+    deinit { open.forEach { Darwin.close($0.file) } }
 
     /// A name that Windows accepts and that no other name in the same folder has.
     static func windowsName(_ name: String, taken: inout Set<String>) -> String {
@@ -109,8 +112,8 @@ public final class FileOffer: @unchecked Sendable {
         guard offset < entry.size else { return 0 }
         // Never more than was announced, even if the file has grown.
         let wanted = Int(min(UInt64(count), entry.size - offset))
-        return lock.withLock {
-            guard !closed, let file = descriptor(index) else { return -1 }
+        return reading.withLock {
+            guard !lock.withLock({ closed }), let file = descriptor(index) else { return -1 }
             var got = 0
             while got < wanted {
                 let n = pread(file, buffer + got, wanted - got, off_t(offset) + off_t(got))
@@ -119,10 +122,14 @@ public final class FileOffer: @unchecked Sendable {
                 if n == 0 { break }
                 got += n
             }
-            let end = offset + UInt64(got), before = sent[index] ?? 0
-            if end > before { sent[index] = end; bytes += end - before }
-            if end == entry.size { finished.insert(index) }
-            return got
+            let end = offset + UInt64(got)
+            return lock.withLock {
+                guard !closed else { return -1 }
+                let before = sent[index] ?? 0
+                if end > before { sent[index] = end; bytes += end - before }
+                if end == entry.size { finished.insert(index) }
+                return got
+            }
         }
     }
 
@@ -147,12 +154,14 @@ public final class FileOffer: @unchecked Sendable {
         lock.withLock { (bytes, entries.indices.allSatisfy { entries[$0].isFolder || entries[$0].size == 0 || finished.contains($0) }) }
     }
 
-    /// Nothing can be read any more.
+    /// Nothing can be read any more. Doesn't wait for a read that is under way.
     public func close() {
-        lock.withLock {
-            closed = true
-            open.forEach { Darwin.close($0.file) }
-            open = []
+        guard lock.withLock({ defer { closed = true }; return !closed }) else { return }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            reading.withLock {
+                open.forEach { Darwin.close($0.file) }
+                open = []
+            }
         }
     }
 }

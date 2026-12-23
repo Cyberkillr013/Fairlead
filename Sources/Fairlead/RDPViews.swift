@@ -8,10 +8,21 @@ struct RDPSessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RDPContainer(screen: session.screen).id(session.id).overlay { overlay }
+            RDPContainer(screen: session.screen).id(session.id)
+                .overlay { if session.isDropTarget { dropHint } }
+                .overlay(alignment: .bottom) { FileSendingView(files: session.files) }
+                .overlay { overlay }
             statusBar
         }
         .background(.black)
+    }
+
+    private var dropHint: some View {
+        Label("Drop to copy to \(session.name)", systemImage: "arrow.down.doc.fill").font(.title3.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 22).padding(.vertical, 14).background(.black.opacity(0.7), in: .capsule)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 24)
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentTeal, lineWidth: 3).padding(3) }
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder private var overlay: some View {

@@ -19,6 +19,9 @@ final class RDPSession: Identifiable {
     var options: RDPOptions
     var onTrust: () -> Void = {}
     let screen = RDPScreen()
+    let files = FileSending()
+    /// Files are being dragged over the desktop.
+    private(set) var isDropTarget = false
     private(set) var phase = Phase.connecting {
         didSet {
             if case .ended = phase { password = nil; passwordToSave = nil }
@@ -78,7 +81,23 @@ final class RDPSession: Identifiable {
                 phase = .ended(title: title, detail: detail)
             }
         }
+        screen.view.takesFiles = { [weak self] in self?.takesFiles == true }
+        screen.view.isSendingFiles = { [weak self] in self?.files.isBusy == true }
+        screen.view.onDrag = { [weak self] in self?.isDropTarget = $0 }
+        screen.view.onFiles = { [weak self] in self?.send($0, at: $1) ?? false }
         screen.onResize = { [weak self] in self?.connection?.requestSize(width: $0.width, height: $0.height, scalePercent: $0.scale) }
+    }
+
+    /// Whether the user can give files to this desktop. Goes with sharing the clipboard,
+    /// because that is how they get there.
+    var takesFiles: Bool { phase == .connected && options.sharesClipboard }
+
+    /// - Parameter place: where they were dropped, in the view; `nil` to paste them where the user is.
+    @discardableResult
+    private func send(_ urls: [URL], at place: NSPoint?) -> Bool {
+        guard takesFiles, !urls.isEmpty, let connection else { return false }
+        files.send(urls, through: connection) { [weak self] in self?.screen.view.pasteFiles(at: place) }
+        return true
     }
 
     // MARK: Connecting
@@ -139,7 +158,8 @@ final class RDPSession: Identifiable {
                 closed: { problem in onMain { $0.closed(problem) } },
                 pictureChanged: { onMain { $0.screen.refresh() } },
                 cursor: { cursor in onMain { $0.screen.show(cursor) } },
-                clipboard: { text in onMain { $0.screen.view.receiveClipboard(text) } }))
+                clipboard: { text in onMain { $0.screen.view.receiveClipboard(text) } },
+                filesOffered: { accepted in onMain { $0.files.answered(accepted) } }))
             self.connection = connection
             screen.attach(connection)
             try connection.connect(password: password)
@@ -349,6 +369,7 @@ final class RDPSession: Identifiable {
 
     private func dropConnection() {
         guard let old = connection else { return }
+        files.cancel()
         connection = nil
         screen.detach()
         old.disconnect()

@@ -72,6 +72,11 @@ final class RDPView: NSView {
     var onLayout: () -> Void = {}
     var sharesClipboard = false
     var lastInput = Date.now
+    /// Files over the desktop: whether to show it, and what to do with dropped or pasted ones.
+    var onDrag: (Bool) -> Void = { _ in }
+    var onFiles: ([URL], NSPoint?) -> Bool = { _, _ in false }
+    /// While the server fetches files, new text on the clipboard would take their place.
+    var isSendingFiles: () -> Bool = { false }
     private var seenClipboard = -1
     var remoteCursor = NSCursor.arrow { didSet { window?.invalidateCursorRects(for: self) } }
 
@@ -86,6 +91,7 @@ final class RDPView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
+        registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { nil }
 
@@ -197,9 +203,9 @@ final class RDPView: NSView {
     }
 
     /// The desktop is centred and keeps its proportions, so part of the view may be empty.
-    private func place(_ event: NSEvent) -> (x: UInt32, y: UInt32)? {
+    private func place(_ event: NSEvent) -> (x: UInt32, y: UInt32)? { place(convert(event.locationInWindow, from: nil)) }
+    private func place(_ point: NSPoint) -> (x: UInt32, y: UInt32)? {
         guard let size = connection?.picture.size, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
-        let point = convert(event.locationInWindow, from: nil)
         func clamp(_ v: CGFloat, _ limit: Int) -> UInt32 { UInt32(min(max(v, 0), CGFloat(limit - 1))) }
         if metal.contentsGravity == .resize {
             return (clamp(point.x / bounds.width * CGFloat(size.width), size.width), clamp(point.y / bounds.height * CGFloat(size.height), size.height))
@@ -317,7 +323,13 @@ final class RDPView: NSView {
         connection?.key(Self.control, down: false)
     }
     @objc func copy(_ sender: Any?) { controlShortcut(kVK_ANSI_C) }
-    @objc func paste(_ sender: Any?) { offerClipboard(); controlShortcut(kVK_ANSI_V) }
+    @objc func paste(_ sender: Any?) {
+        // Files go only on an explicit paste or drop, never just because they were copied.
+        let copied = Self.files(on: .general)
+        if !copied.isEmpty, isInUse, onFiles(copied, nil) { return }
+        offerClipboard()
+        controlShortcut(kVK_ANSI_V)
+    }
     @objc func cut(_ sender: Any?) { controlShortcut(kVK_ANSI_X) }
     @objc func undo(_ sender: Any?) { controlShortcut(kVK_ANSI_Z) }
     @objc func redo(_ sender: Any?) { controlShortcut(kVK_ANSI_Y) }
@@ -377,6 +389,40 @@ final class RDPView: NSView {
     }
     #endif
 
+    // MARK: Files
+
+    private static func files(on board: NSPasteboard) -> [URL] {
+        board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    var takesFiles: () -> Bool = { false }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard takesFiles(), sender.draggingSourceOperationMask.contains(.copy) else { return [] }
+        onDrag(true)
+        return .copy
+    }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        takesFiles() && sender.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { onDrag(false) }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { onDrag(false) }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onDrag(false)
+        window?.makeFirstResponder(self)
+        return onFiles(Self.files(on: sender.draggingPasteboard), convert(sender.draggingLocation, from: nil))
+    }
+
+    /// The server knows the files now. Clicks where they were dropped, so that the folder
+    /// there is the one in use, and pastes.
+    func pasteFiles(at point: NSPoint?) {
+        if let point, let p = place(point) {
+            connection?.move(p.x, p.y)
+            connection?.button(.left, down: true, p.x, p.y)
+            connection?.button(.left, down: false, p.x, p.y)
+        }
+        controlShortcut(kVK_ANSI_V)
+    }
+
     // MARK: Clipboard
 
     private var isInUse: Bool { NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self }
@@ -385,7 +431,9 @@ final class RDPView: NSView {
     /// desktop, not whenever something is copied elsewhere.
     @objc func offerClipboard() {
         let board = NSPasteboard.general
-        guard sharesClipboard, isInUse, let connection, board.changeCount != seenClipboard else { return }
+        guard sharesClipboard, isInUse, !isSendingFiles(), let connection, board.changeCount != seenClipboard else { return }
+        // The text that comes with copied files is only their names.
+        guard board.availableType(from: [.fileURL]) == nil else { return }
         seenClipboard = board.changeCount
         // Password managers mark what they copy. That is never passed on by itself.
         let secret = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"].map { NSPasteboard.PasteboardType($0) }
