@@ -1338,15 +1338,23 @@ static void *file_thread(void *argument)
 	return NULL;
 }
 
-// For good: withdraws the files and waits until read_file() has returned.
-static void stop_files(fairlead_rdp *rdp)
+// Withdraws the files for good, without waiting for a read_file() that is running.
+static void end_files(fairlead_rdp *rdp)
 {
 	pthread_mutex_lock(&rdp->lock);
 	drop_files(rdp, false);
 	rdp->files_stopped = true;
+	pthread_cond_broadcast(&rdp->files_changed);
+	pthread_mutex_unlock(&rdp->lock);
+}
+
+// The same, and waits.
+static void stop_files(fairlead_rdp *rdp)
+{
+	end_files(rdp);
+	pthread_mutex_lock(&rdp->lock);
 	const bool runs = rdp->file_thread_runs;
 	rdp->file_thread_runs = false;
-	pthread_cond_broadcast(&rdp->files_changed);
 	pthread_mutex_unlock(&rdp->lock);
 	if (runs)
 		pthread_join(rdp->file_thread, NULL);
@@ -2367,7 +2375,7 @@ static void *connection_thread(void *argument)
 		rdp->context = NULL;
 		pthread_mutex_unlock(&rdp->lock);
 		freerdp_client_context_free(context);
-		stop_files(rdp);
+		end_files(rdp); // a hanging disk must not hide that the connection is gone
 		forget_clipboard(rdp); // after FreeRDP's clipboard thread has ended
 	}
 	wipe_free(&rdp->password, rdp->password_len);
@@ -2598,6 +2606,7 @@ void fairlead_rdp_free(fairlead_rdp *rdp)
 		return;
 	}
 	pthread_join(rdp->thread, NULL);
+	stop_files(rdp);
 	destroy(rdp);
 }
 

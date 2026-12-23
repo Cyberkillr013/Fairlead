@@ -116,7 +116,9 @@ typedef struct {
 	// calls come one at a time on a thread of their own. Not called for anything but the
 	// current offer, an existing index that isn't a folder, and offset < size. A call may
 	// still be running when the offer is replaced or withdrawn; its result is thrown away.
-	// None runs any more at STATE_CLOSED. Never call fairlead_rdp_free in here.
+	// The same goes for STATE_CLOSED, which does not wait for a disk that hangs. Only
+	// fairlead_rdp_free waits, so `ctx` must stay valid until that has returned. Never call
+	// fairlead_rdp_free in here.
 	// NULL = the server is told that files cannot be pasted.
 	int64_t (*read_file)(void *ctx, uint32_t offer, uint32_t index, uint64_t offset,
 	                     uint8_t *buffer, uint32_t size);

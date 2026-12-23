@@ -37,7 +37,11 @@ static void *commands(void *argument)
 			server->text[len++] = 0;
 			server->text_len = len;
 			server->offer = 1;
-		} else if (strncmp(line, "delay ", 6) == 0)
+		} else if (strcmp(line, "paste") == 0)
+			server->paste = 1;
+		else if (strncmp(line, "part ", 5) == 0)
+			server->paste_part = atoi(line + 5) * 1024;
+		else if (strncmp(line, "delay ", 6) == 0)
 			server->resize_delay = atoi(line + 6);
 		else if (strncmp(line, "paint ", 6) == 0)
 			server->paint_ms = atoi(line + 6);

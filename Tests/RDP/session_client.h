@@ -28,6 +28,11 @@ static int failures, checks;
 
 static fake_server *server;
 
+// Set before a session that shares files; otherwise the wrapper gets NULL.
+static void (*session_files_offered)(void *ctx, uint32_t offer, bool accepted);
+static int64_t (*session_read_file)(void *ctx, uint32_t offer, uint32_t index, uint64_t offset,
+                                    uint8_t *buffer, uint32_t size);
+
 // MARK: Client
 
 typedef struct {
@@ -174,7 +179,9 @@ static fairlead_rdp *start_with(client *c, const char *password, fairlead_rdp_op
 	}
 	const fairlead_rdp_callbacks callbacks = { .decide = decide, .state = state, .frame = frame,
 		                                       .resize = resize, .clipboard = copied,
-		                                       .resizable = resizable };
+		                                       .resizable = resizable,
+		                                       .files_offered = session_files_offered,
+		                                       .read_file = session_read_file };
 	fairlead_rdp *rdp = fairlead_rdp_create(&options, &callbacks, c, NULL);
 	if (!rdp)
 		abort();

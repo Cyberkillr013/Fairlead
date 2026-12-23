@@ -21,6 +21,16 @@ enum {
 	FAKE_ATTACK_FULL_CACHE,
 };
 
+// One pasted file, as the client described it and as it arrived.
+enum { FAKE_PASTED = 64 };
+typedef struct {
+	char path[1024]; // UTF-8, with backslashes
+	uint64_t size, bytes, modified;
+	uint32_t flags, attributes;
+	uint8_t sha256[32];
+	bool good;
+} fake_pasted_file;
+
 enum { FAKE_END_NONE, FAKE_END_RESET, FAKE_END_CLOSE, FAKE_END_LOGOFF, FAKE_END_OTHER_USER };
 
 typedef struct {
@@ -48,9 +58,18 @@ typedef struct {
 	// Clipboard: fill the buffer and length, then set the flag; it returns to 0 when done.
 	atomic_int offer;        // announce `text` as the server's text (UTF-16 bytes)
 	atomic_int ask_format;   // ask the client for this format; the answer lands in `answer`
+	atomic_int ask_times;    // this many times at once, 0 = once
 	atomic_int send_raw;     // send `raw` as one clipboard message
 	atomic_int send_partial; // send `raw` as the first part of a message of this many bytes
-	atomic_int ask_file;     // ask the client for part of a file
+	atomic_int ask_file;     // ask the client for part of a file: this many times `file_ask`
+	uint32_t file_ask[7];    // stream, index, flags, offset (low, high), length, lock
+	atomic_int file_ask_len; // bytes of it to send: 24, or 28 with the lock; 0 = a plain request
+	atomic_int clip_flags;   // capabilities, for the next connection; 0 = as Windows
+	atomic_int refuse_lists; // answer the client's format lists with a failure
+	atomic_int hold_lists;   // do not answer them at all
+	atomic_int paste;        // fetch the files on offer, as if they were pasted
+	atomic_int paste_part;   // bytes in one request, 0 = 256 KB
+	atomic_int paste_sample; // fetch only three parts of each file
 	uint32_t text_len, raw_len;
 	uint8_t text[FAKE_BUFFER], raw[FAKE_BUFFER];
 
@@ -64,6 +83,11 @@ typedef struct {
 	atomic_int width, height, paints; // desktop now; how often it was painted to the end
 	atomic_int clipboard_joined, clipboard_ready, offers, offered_text;
 	atomic_int answers, answer_failed, file_answers, file_failed;
+	atomic_int file_answer_len; // the data is in `answer`
+	atomic_int file_answer_stream;
+	atomic_int offered_files, client_clip_flags;
+	atomic_int pastes, pasted, pasted_bad, bad_file_lists, mixed_up_answers;
+	fake_pasted_file pasted_files[FAKE_PASTED]; // the first of `pasted`
 	atomic_int text_requests;
 	uint32_t answer_len;
 	uint8_t answer[FAKE_BUFFER];
