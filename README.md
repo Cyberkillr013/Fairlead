@@ -103,7 +103,8 @@ Things you should know:
   gets the text you copied last, unless a password manager marked it as secret. You can turn this
   off for a connection or a whole folder.
 - Files leave your Mac only when you drop or paste them. The remote computer can then read exactly
-  those until the copy is done. Links inside a folder are left out.
+  those until the copy is done. Links inside a folder are left out, hidden
+  files are sent.
 - A server certificate that your Mac already trusts is accepted without a question, also one that
   your company installed.
 - Someone who controls your unlocked Mac account can use what you can use.

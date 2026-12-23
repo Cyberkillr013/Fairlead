@@ -94,6 +94,7 @@ final class RDPSession: Identifiable {
         }
         screen.view.takesFiles = { [weak self] in self?.takesFiles == true }
         screen.view.isSendingFiles = { [weak self] in self?.files.isBusy == true }
+        screen.view.awaitsPaste = { [weak self] in self?.files.awaitsPaste == true }
         screen.view.onDrag = { [weak self] in self?.isDropTarget = $0 }
         screen.view.onFiles = { [weak self] in self?.send($0, at: $1) ?? false }
         screen.onResize = { [weak self] in self?.connection?.requestSize(width: $0.width, height: $0.height, scalePercent: $0.scale) }

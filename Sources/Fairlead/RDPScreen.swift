@@ -77,6 +77,7 @@ final class RDPView: NSView {
     var onFiles: ([URL], NSPoint?) -> Bool = { _, _ in false }
     /// While the server fetches files, new text on the clipboard would take their place.
     var isSendingFiles: () -> Bool = { false }
+    var awaitsPaste: () -> Bool = { false }
     private var seenClipboard = -1
     var remoteCursor = NSCursor.arrow { didSet { window?.invalidateCursorRects(for: self) } }
 
@@ -325,6 +326,7 @@ final class RDPView: NSView {
     @objc func copy(_ sender: Any?) { controlShortcut(kVK_ANSI_C) }
     @objc func paste(_ sender: Any?) {
         // Files go only on an explicit paste or drop, never just because they were copied.
+        if awaitsPaste() { return controlShortcut(kVK_ANSI_V) }
         let copied = Self.files(on: .general)
         if !copied.isEmpty, isInUse, onFiles(copied, nil) { return }
         offerClipboard()

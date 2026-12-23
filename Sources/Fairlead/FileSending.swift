@@ -10,13 +10,19 @@ final class FileSending {
         case preparing
         /// Offered and pasted, but the server hasn't asked for anything yet.
         case waiting(String)
+        /// The answer came too late to click by itself: something else may be there by now.
+        case ready(String)
         case sending(String, part: Double)
         case done(String)
         case failed(String)
     }
     private(set) var state = State.idle
-    var isBusy: Bool { switch state { case .preparing, .waiting, .sending: true; default: false } }
+    var isBusy: Bool { switch state { case .preparing, .waiting, .ready, .sending: true; default: false } }
 
+    /// The user has to press Command-V where the files should go.
+    var awaitsPaste: Bool { if case .ready = state { true } else { false } }
+
+    @ObservationIgnored private var dropped = ContinuousClock.now
     @ObservationIgnored private var offer: FileOffer?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var paste: (() -> Void)?
@@ -28,6 +34,7 @@ final class FileSending {
         state = .preparing
         self.connection = connection
         self.paste = paste
+        dropped = .now
         work = Task {
             do {
                 let collecting = Task.detached { try FileOffer(urls) }
@@ -47,8 +54,10 @@ final class FileSending {
         guard state == .preparing, let offer, let paste else { return }
         self.paste = nil
         guard accepted else { return fail("The remote computer refused the files.") }
-        paste()
-        state = .waiting(offer.title)
+        if dropped.duration(to: .now) < .seconds(2) {
+            paste()
+            state = .waiting(offer.title)
+        } else { state = .ready(offer.title) }
         work?.cancel()
         work = Task { await follow(offer) }
     }
@@ -111,6 +120,9 @@ struct FileSendingView: View {
                 case .idle: EmptyView()
                 case .preparing: ProgressView().controlSize(.small); Text("Preparing the files…")
                 case .waiting(let name): ProgressView().controlSize(.small); Text(verbatim: "Waiting for the remote computer to fetch \(name)")
+                case .ready(let name):
+                    Image(systemName: "doc.on.clipboard.fill")
+                    Text(verbatim: "\(name) is ready. Click where it should go and press ⌘V.")
                 case .sending(let name, let part):
                     ProgressView(value: min(part, 1)).frame(width: 110)
                     Text(verbatim: "Sending \(name)")
