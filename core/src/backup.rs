@@ -14,8 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::model::{Field, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, Tree, own_commands, password_key};
+use crate::model::{Field, Item, ItemKind, MinTls, PASSWORD_ASK, PASSWORD_SAVED, Tree, all_fields, field_info, own_commands, password_key};
 use crate::store::{CoreError, Inner, State, Store, drop_idle_reviews, encode, load, write_private};
+use crate::validate::hides_text;
 
 /// Small edits in quick succession share one backup, so a few minutes of work
 /// can't push out all the older ones.
@@ -58,6 +59,20 @@ pub struct RestorePreview {
     pub new_targets: Vec<RestoredTarget>,
     /// Everything that will be off until it is reviewed.
     pub commands: Vec<RestoredCommand>,
+    /// Other changes to who gets access to what, the most serious ones first.
+    /// At most 500; `details_total` says how many there are.
+    pub details: Vec<RestoredChange>,
+    pub details_total: u32,
+}
+
+/// Texts are ready to show.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RestoredChange {
+    pub name: String,
+    pub setting: String,
+    /// `None` if the item isn't there now.
+    pub old: Option<String>,
+    pub new: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -326,6 +341,62 @@ fn new_targets(now: &[Item], then: &[Item]) -> Vec<RestoredTarget> {
     out
 }
 
+/// Settings that decide who gets access to what, the most serious ones first, so
+/// that many harmless changes can't push them off the list. The first ones give a
+/// server access to this Mac and only matter when they are turned on.
+const SHARING: [Field; 5] = [Field::Microphone, Field::Drives, Field::SmartCards, Field::Printers, Field::Clipboard];
+const ACCESS: [Field; 6] = [Field::GatewayUsage, Field::GatewayHost, Field::GatewayLogin, Field::Tunnel, Field::Domain, Field::Username];
+const MAX_DETAILS: usize = 500;
+
+/// Text from a backup as it can be shown: short, and with nothing invisible in it.
+fn shown(text: &str) -> String {
+    let mut out: String = text.chars().take(200).map(|c| if hides_text(c) { char::REPLACEMENT_CHARACTER } else { c }).collect();
+    if text.chars().nth(200).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn display(tree: &Tree, field: Field, value: &str) -> String {
+    if let Some(choice) = field_info(field).choices.into_iter().find(|c| c.value == value) {
+        return choice.title;
+    }
+    match (field, tree.get(value)) {
+        // With the server, because two connections can have the same name.
+        (Field::Tunnel, Some(target)) => format!("{} ({})", shown(&target.name), server(target)),
+        (Field::Tunnel, None) if !value.is_empty() => "Deleted connection".into(),
+        _ if value.is_empty() => "Not set".into(),
+        _ => shown(value),
+    }
+}
+
+fn details(now: &[Item], then: &[Item]) -> (Vec<RestoredChange>, u32) {
+    let (now, tree) = (Tree::new(now), Tree::new(then));
+    let (mut out, mut total) = (Vec::new(), 0);
+    for field in SHARING.into_iter().chain(ACCESS) {
+        let sharing = SHARING.contains(&field);
+        for item in then.iter().filter(|i| all_fields(i.kind).contains(&field)) {
+            let new = tree.value(item, field);
+            let known = now.get(&item.id);
+            // A setting that the item's present kind doesn't have counts as the default.
+            let old = known.filter(|c| all_fields(c.kind).contains(&field)).map_or(field.app_default(), |c| now.value(c, field));
+            if new == old || (sharing && new == "off") || (!sharing && known.is_none()) {
+                continue;
+            }
+            total += 1;
+            if out.len() < MAX_DETAILS {
+                out.push(RestoredChange {
+                    name: shown(&item.name),
+                    setting: field.title().into(),
+                    old: known.map(|_| display(&now, field, old)),
+                    new: display(&tree, field, new),
+                });
+            }
+        }
+    }
+    (out, total)
+}
+
 fn commands(items: &[Item]) -> Vec<RestoredCommand> {
     let tree = Tree::new(items);
     let waiting = items.iter().filter(|i| i.needs_review).flat_map(|i| {
@@ -389,6 +460,7 @@ impl Store {
         let index = |items: &[Item]| items.iter().map(|i| (i.id.clone(), i.clone())).collect::<BTreeMap<_, _>>();
         let (now, then) = (index(&inner.state.items), index(&restored));
         let names = |items: &[Item], keep: &dyn Fn(&Item) -> bool| items.iter().filter(|i| keep(i)).map(|i| i.name.clone()).collect();
+        let (details, details_total) = details(&inner.state.items, &restored);
         Ok(RestorePreview {
             returning: names(&restored, &|i| !now.contains_key(&i.id)),
             removed: names(&inner.state.items, &|i| !then.contains_key(&i.id)),
@@ -396,6 +468,8 @@ impl Store {
             weaker: names(&restored, &|i| weaker(i, now.get(&i.id))),
             new_targets: new_targets(&inner.state.items, &restored),
             commands: commands(&restored),
+            details,
+            details_total,
         })
     }
 
