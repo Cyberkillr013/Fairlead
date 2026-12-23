@@ -116,6 +116,20 @@ public enum PasswordMode {
 }
 
 /// Text to show for any error, without leaking internals.
+extension Item {
+    /// The user may fill in a name, an address, or both. A name alone is also the address,
+    /// and an address alone is also the name.
+    public func completed() -> Item {
+        var item = self
+        item.name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !item.isFolder else { return item }
+        item.host = item.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if item.host.isEmpty { item.host = item.name }
+        if item.name.isEmpty { item.name = item.host }
+        return item
+    }
+}
+
 public func userMessage(_ error: any Error) -> String {
     switch error {
     case CoreError.Invalid(let message): message

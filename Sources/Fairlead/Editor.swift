@@ -66,7 +66,8 @@ struct Editor: View {
 
     @ViewBuilder private var general: some View {
         Section {
-            TextField("Name", text: $item.name)
+            TextField("Name", text: $item.name, prompt: Text(item.isFolder ? "" : "server01"))
+            if !item.isFolder { TextField("IP address or host name", text: $item.host, prompt: Text("192.0.2.10")) }
             Picker("Folder", selection: $item.parent) {
                 Text("Top level").tag(String?.none)
                 ForEach(folders) { Text(path(of: $0)).tag(Optional($0.id)) }
@@ -79,8 +80,12 @@ struct Editor: View {
                 .onChange(of: item.kind) { old, new in
                     if port == String(old.defaultPort) { port = String(new.defaultPort) }
                 }
-                TextField("Host", text: $item.host, prompt: Text("server.corp.example"))
                 TextField("Port", text: $port)
+            }
+        } footer: {
+            if !item.isFolder {
+                Text("Fill in the name, the IP address, or both. With both, Fairlead connects to the address and shows the name.")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -245,9 +250,20 @@ struct Editor: View {
             return
         }
         item.port = number
+        let complete = item.completed()
+        if !item.isFolder, complete.host.isEmpty {
+            problem = "Enter a name or an IP address."
+            page = .connection
+            return
+        }
+        if !item.isFolder, item.host.trimmingCharacters(in: .whitespaces).isEmpty, complete.host.contains(where: \.isWhitespace) {
+            problem = "“\(complete.name)” can't be used as an address. Enter the IP address or host name too."
+            page = .connection
+            return
+        }
         do {
             model.selection = try model.library.save(
-                item,
+                complete,
                 password: change(.password, inherits: inheritsPassword, text: password, removes: removesPassword),
                 gatewayPassword: change(.gatewayPassword, inherits: inheritsGatewayPassword, text: gatewayPassword, removes: removesGatewayPassword))
             password = ""

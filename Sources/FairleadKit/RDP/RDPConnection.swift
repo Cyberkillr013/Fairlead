@@ -136,26 +136,43 @@ public final class RDPPicture: @unchecked Sendable {
 public final class RDPConnection: @unchecked Sendable {
     /// The largest desktop, per side, in pixels.
     public static let maxSide = Int(FAIRLEAD_RDP_MAX_SIDE)
-    public let picture = RDPPicture()
-    private let events: RDPEvents
+    public var picture: RDPPicture { receiver.picture }
     private var rdp: OpaquePointer?
-    /// Answers a certificate question that is still open when the user disconnects.
-    private let gate = Gate()
-    private let offered = Offered()
+    private let receiver: Receiver
+    private var gate: Gate { receiver.gate }
+    private var offered: Offered { receiver.offered }
+
+    /// What the C side calls back into. Not the connection itself: a callback that held the
+    /// last reference to that would free the C object from its own thread.
+    private final class Receiver: Sendable {
+        let picture = RDPPicture(), events: RDPEvents, offered = Offered()
+        /// Answers a certificate question that is still open when the user disconnects.
+        let gate = Gate()
+        init(_ events: RDPEvents) { self.events = events }
+
+        static func from(_ context: UnsafeMutableRawPointer) -> Receiver { Unmanaged<Receiver>.fromOpaque(context).takeUnretainedValue() }
+
+        /// Blocks the connection's thread until there is an answer.
+        func ask(_ question: RDPCertificateQuestion) -> Bool {
+            guard gate.open() else { return false }
+            Task { [events, gate] in gate.answer(await events.certificate(question)) }
+            return gate.wait()
+        }
+    }
 
     public init(_ options: RDPOptions, events: RDPEvents) throws(RDPProblem) {
-        self.events = events
+        receiver = Receiver(events)
         var callbacks = fairlead_rdp_callbacks()
-        // `self` outlives the C object: deinit waits until no callback can run any more.
+        // `receiver` outlives the C object: deinit waits until no callback can run any more.
         callbacks.decide = { context, host, port, der, length, flags in
             guard let context, let host, let der, length > 0 else { return Int32(FAIRLEAD_RDP_CERT_REFUSE) }
             let question = RDPCertificateQuestion(host: String(cString: host), port: port, der: Data(bytes: der, count: length), flags: flags)
-            let accepted = RDPConnection.from(context).ask(question)
+            let accepted = Receiver.from(context).ask(question)
             return Int32(accepted ? FAIRLEAD_RDP_CERT_ACCEPT_ONCE : FAIRLEAD_RDP_CERT_REFUSE)
         }
         callbacks.state = { context, state, error, message in
             guard let context else { return }
-            let events = RDPConnection.from(context).events
+            let events = Receiver.from(context).events
             switch state {
             case FAIRLEAD_RDP_STATE_AUTHENTICATING: events.signingIn()
             case FAIRLEAD_RDP_STATE_CONNECTED: events.connected()
@@ -165,12 +182,12 @@ public final class RDPConnection: @unchecked Sendable {
         }
         callbacks.frame = { context, frame in
             guard let context, let frame else { return }
-            let me = RDPConnection.from(context)
+            let me = Receiver.from(context)
             if me.picture.update(frame.pointee) { me.events.pictureChanged() }
         }
         callbacks.cursor = { context, cursor in
             guard let context, let c = cursor?.pointee else { return }
-            let events = RDPConnection.from(context).events
+            let events = Receiver.from(context).events
             switch c.kind {
             case FAIRLEAD_RDP_CURSOR_HIDDEN: events.cursor(.hidden)
             case FAIRLEAD_RDP_CURSOR_IMAGE where c.pixels != nil:
@@ -182,20 +199,20 @@ public final class RDPConnection: @unchecked Sendable {
 
         callbacks.clipboard = { context, text, units in
             guard let context, let text else { return }
-            RDPConnection.from(context).events.clipboard(String(decoding: UnsafeBufferPointer(start: text, count: units), as: UTF16.self))
+            Receiver.from(context).events.clipboard(String(decoding: UnsafeBufferPointer(start: text, count: units), as: UTF16.self))
         }
         callbacks.files_offered = { context, number, accepted in
             guard let context else { return }
-            let me = RDPConnection.from(context)
+            let me = Receiver.from(context)
             if me.offered.isCurrent(number) { me.events.filesOffered(accepted) }
         }
         callbacks.read_file = { context, number, index, offset, buffer, size in
-            guard let context, let buffer, let offer = RDPConnection.from(context).offered[number] else { return -1 }
+            guard let context, let buffer, let offer = Receiver.from(context).offered[number] else { return -1 }
             return Int64(offer.read(Int(index), at: offset, into: buffer, count: Int(size)))
         }
 
         var error = FAIRLEAD_RDP_OK
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let context = Unmanaged.passUnretained(receiver).toOpaque()
         var o = fairlead_rdp_options()
         // The C side copies every string before `create` returns.
         var strings: [UnsafeMutablePointer<CChar>] = []
@@ -235,8 +252,6 @@ public final class RDPConnection: @unchecked Sendable {
         fairlead_rdp_free(rdp)
     }
 
-    private static func from(_ context: UnsafeMutableRawPointer) -> RDPConnection { Unmanaged<RDPConnection>.fromOpaque(context).takeUnretainedValue() }
-
     public func connect(password: String) throws(RDPProblem) {
         var bytes = Array(password.utf8)
         defer { bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
@@ -248,14 +263,6 @@ public final class RDPConnection: @unchecked Sendable {
     public func disconnect() {
         gate.refuse()
         fairlead_rdp_disconnect(rdp)
-    }
-
-    /// Blocks the connection's thread until there is an answer.
-    private func ask(_ question: RDPCertificateQuestion) -> Bool {
-        let events = events, gate = gate
-        guard gate.open() else { return false }
-        Task { gate.answer(await events.certificate(question)) }
-        return gate.wait()
     }
 
     private final class Gate: @unchecked Sendable {

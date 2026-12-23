@@ -164,7 +164,7 @@ struct QuickConnectBar: View {
                 Text("SSH").tag(ItemKind.ssh)
             }
             .labelsHidden().buttonStyle(.borderless).fixedSize()
-            TextField("Quick connect: user@host (⌘K)", text: $text)
+            TextField("Quick connect: IP or name (⌘K)", text: $text)
                 .textFieldStyle(.plain).focused($focused).onSubmit(go)
                 .onChange(of: text) { invalid = false }
             Button("Connect", action: go).buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(text.isEmpty)

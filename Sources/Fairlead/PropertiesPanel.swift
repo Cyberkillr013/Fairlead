@@ -48,7 +48,7 @@ struct PropertiesPanel: View {
         VStack(alignment: .leading, spacing: 5) {
             Row("Name") { CommitField("Name", item.name) { text in change(item) { $0.name = text } } }
             if !item.isFolder {
-                Row("Host") { CommitField("Host", item.host) { text in change(item) { $0.host = text } } }
+                Row("IP or host") { CommitField("Host", item.host) { text in change(item) { $0.host = text } } }
                 Row("Port") { CommitField("Port", String(item.port)) { text in change(item) { $0.port = UInt16(text) ?? 0 } } }
             }
             ForEach(fieldsFor(kind: item.kind), id: \.self) { inheritable($0, item) }
