@@ -87,6 +87,9 @@ typedef struct {
 	void (*frame)(void *ctx, const fairlead_rdp_frame *frame);
 	void (*resize)(void *ctx, uint32_t width, uint32_t height);
 	void (*cursor)(void *ctx, const fairlead_rdp_cursor *cursor);
+	// New text on the server's clipboard, only with `share_clipboard`. Line ends are \n,
+	// there is no terminator, and unpaired surrogates have become U+FFFD.
+	void (*clipboard)(void *ctx, const uint16_t *utf16, size_t units);
 } fairlead_rdp_callbacks;
 
 // Zero-initialise, then fill in. Every zero is the safe choice. Strings are copied.
@@ -110,7 +113,41 @@ typedef struct {
 	bool share_smartcards;
 	const char *share_folder;      // full path of one folder, NULL = none
 	const char *share_folder_name; // name shown on the server, NULL = "Mac"
-	// TODO(milestone 6): clipboard. The channel is compiled in but never enabled.
+	bool share_clipboard; // text only, both directions; see fairlead_rdp_set_clipboard
+
+	// Stronger security: refuse servers without TLS 1.3. Not together with allow_tls10.
+	bool require_tls13;
+	// Prove the password but never send it to the server ("restricted admin"). Refuses
+	// servers that do not support it. Not together with allow_no_nla. The session then has
+	// no access to other computers as this user, and the account must be an administrator.
+	bool restricted_admin;
+
+	// Picture. Zero keeps the defaults named here.
+	uint32_t color_depth;           // 0 = 32; 8, 15, 16, 24 or 32 bits
+	uint32_t network_type;          // 0 = 6; 1 modem ... 6 LAN, a hint to the server
+	bool disable_wallpaper;         // default: shown
+	bool disable_themes;            // default: shown
+	bool disable_font_smoothing;    // default: smooth
+	bool enable_desktop_composition; // default: off
+	bool enable_full_window_drag;    // default: only the outline moves
+	bool enable_menu_animations;     // default: off
+	bool disable_bitmap_cache;       // default: cached, in memory only
+
+	// Session.
+	bool admin_session;            // the console session, "mstsc /admin"
+	const char *load_balance_info; // sent UNENCRYPTED, before the certificate is known
+	const char *start_program;     // instead of the desktop, if the server permits it
+	const char *start_folder;
+
+	// Sound: play_audio plays here; this plays on the server instead. Not both.
+	bool play_audio_on_server;
+	uint32_t audio_quality; // 0 = high, 1 = medium, 2 = chosen by connection speed
+	bool share_microphone;  // macOS asks the user; the app needs NSMicrophoneUsageDescription
+
+	// Absolute path of a Unix socket that leads to the server, such as an SSH tunnel's end.
+	// NULL = connect to host and port. `host` and `port` stay the real server: decide(), the
+	// name check, TLS and NLA use them. There is never a direct connection instead.
+	const char *connect_path;
 } fairlead_rdp_options;
 
 // NULL on failure, with the reason in *error (which may be NULL).
@@ -161,6 +198,14 @@ uint16_t fairlead_rdp_scancode_for_mac_key(uint16_t mac_key_code);
 // the server really did. Servers without display control ignore it.
 void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t height,
                                uint32_t scale_percent);
+
+// Gives the server the Mac's clipboard text, replacing what was given before; 0 units
+// withdraws it. The server gets nothing but text passed in here. Text the server itself
+// sent last is recognised and not sent back. Text ends at the first NUL. Returns false if
+// the text was not taken: not connected, `share_clipboard` off, or longer than
+// FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS. Safe from any thread.
+#define FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS (4u * 1024 * 1024) // 8 MB
+bool fairlead_rdp_set_clipboard(fairlead_rdp *rdp, const uint16_t *utf16, size_t units);
 
 // Short English text for an error; never NULL.
 const char *fairlead_rdp_error_text(fairlead_rdp_error error);

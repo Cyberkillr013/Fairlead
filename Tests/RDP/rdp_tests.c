@@ -476,6 +476,25 @@ static void test_security_layers(void)
 		attempt(&s, &c, strict, true, 0);
 		CHECK(c.decided == 1);
 	}
+	TEST("d) require_tls13: a server with only TLS 1.2 is refused, one with 1.3 is asked about");
+	{
+		server s = { .answer = HYBRID, .id = &good, .max_tls = TLS1_2_VERSION };
+		client c = { .answer = FAIRLEAD_RDP_CERT_ACCEPT_ONCE };
+		attempt(&s, &c, (fairlead_rdp_options){ .require_tls13 = true }, true, 0);
+		CHECK(c.decided == 0);
+		CHECK(c.error == FAIRLEAD_RDP_ERROR_TLS);
+		CHECK(s.handshakes == 0);
+		CHECK(strstr(c.message, "TLS 1.3"));
+	}
+	{
+		server s = { .answer = HYBRID, .id = &good };
+		client c = { .answer = FAIRLEAD_RDP_CERT_REFUSE };
+		attempt(&s, &c, (fairlead_rdp_options){ .require_tls13 = true }, true, 0);
+		CHECK(c.decided == 1);
+		CHECK(s.handshakes == 1);
+	}
+	TEST("d) restricted_admin: a server that answers without it is refused");
+	refused_before_certificate(HYBRID, 0, (fairlead_rdp_options){ .restricted_admin = true });
 	TEST("d) RDP security without TLS: always refused");
 	refused_before_certificate(RDP, 0, strict);
 	refused_before_certificate(RDP, 0, loose);
