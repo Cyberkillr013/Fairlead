@@ -28,7 +28,9 @@ public enum HostKeyProbe {
         try process.run()
 
         let deadline = Date.now + 25
-        while process.isRunning, .now < deadline { usleep(20_000) }
+        // Stop as soon as ssh has noted the key. A server that lets anyone in would
+        // otherwise keep the connection open until the deadline.
+        while process.isRunning, .now < deadline, (try? String(contentsOfFile: file, encoding: .utf8))?.hasSuffix("\n") != true { usleep(20_000) }
         if process.isRunning { process.terminate() }
         process.waitUntilExit()
 

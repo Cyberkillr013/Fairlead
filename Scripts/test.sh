@@ -6,6 +6,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ./Scripts/build-core.sh
 (cd core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked) &
 core=$!
+# The SSH tests sign in to this local server.
+(cd Tests/FakeSSHServer && cargo build --quiet --locked)
 swift test
 wait "$core"
 echo "All tests passed"
