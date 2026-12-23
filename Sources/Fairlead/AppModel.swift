@@ -27,7 +27,6 @@ final class Launch {
     func open() {
         do {
             let library = try Library(path: Self.file, vault: Self.vault)
-            try? library.removeUnusedPasswords()
             let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
             model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) },
                              certificates: Result { try CertificateStore.open(path: keys.replacing("ssh-host-keys.json", with: "rdp-certificates.json")) })
@@ -92,7 +91,8 @@ final class AppModel {
         self.certificates = certificates
         self.library = library
         self.hostKeys = hostKeys
-        applyBackupSettings()
+        // Only with the right backup folder in place, or passwords that backups still need would go.
+        if applyBackupSettings() { try? library.removeUnusedPasswords() }
         selection = library.items.first?.id
     }
 
@@ -169,9 +169,9 @@ final class AppModel {
         options.sharesSmartCards = settings[.smartCards] == "on"
         let session = RDPSession(
             id: id, name: item.name, options: options, certificates: certificates,
-            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
             savePassword: isSaved ? { [library] password in
-                if let item = library[id] { try library.save(item, password: .set(password)) }
+                if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
             } : nil)
         session.onTrust = { [weak self] in self?.trustChanges += 1 }
         session.screen.view.sendsKeyCombinations = settings[.keyCombinations] == "on"
@@ -198,9 +198,9 @@ final class AppModel {
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
             options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "",
-            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
             savePassword: isSaved ? { [library] password in
-                if let item = library[id] { try library.save(item, password: .set(password)) }
+                if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }
             } : nil)
     }
 
@@ -238,9 +238,18 @@ final class AppModel {
         layout.close(id)
     }
 
-    /// Starts over: with the item's current settings, and a new look at the host key.
-    func reconnectActive() {
-        guard let id = layout.activeTab, let item = sessionItem(id) else { return }
+    /// An open tab keeps its server when the item is edited. The item's password then
+    /// belongs to another server, and the tab's password doesn't belong to the item.
+    private static func isUnchanged(_ item: Item, in library: Library) -> Bool {
+        guard let now = library[item.id] else { return false }
+        return now.host == item.host && now.port == item.port && now.kind == item.kind
+    }
+
+    func reconnectActive() { if let id = layout.activeTab { reconnect(id) } }
+
+    /// Starts over: with the item's current settings, and a new look at its identity.
+    func reconnect(_ id: String) {
+        guard let item = sessionItem(id) else { return }
         ssh.removeValue(forKey: id)?.stop()
         rdp.removeValue(forKey: id)?.stop()
         start(item)

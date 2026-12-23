@@ -30,7 +30,7 @@ struct SSHSessionView: View {
             Text(status.text).lineLimit(1).truncationMode(.tail)
             Spacer()
             if case .ended = session.phase {
-                Button("Reconnect") { session.start() }
+                Button("Reconnect") { model.reconnect(session.id) }
                 Button("Close") { model.closeSession(session.id) }
             } else if let key = session.key, session.phase == .connected {
                 Text(key.algorithm.replacing("ssh-", with: "").uppercased()).foregroundStyle(Color(white: 0.7)).help(key.fingerprint)

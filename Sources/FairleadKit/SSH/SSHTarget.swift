@@ -56,8 +56,27 @@ public enum SSHCommand {
             // A shared connection would skip the host key check.
             "ControlMaster=no", "ControlPath=none",
             "ForwardAgent=no", "ForwardX11=no",
-        ]
+            // Forwards listen on this Mac only, whatever ~/.ssh/config says.
+            "GatewayPorts=no",
+            "NoHostAuthenticationForLocalhost=no",
+        ] + proxyCheck
     }
+
+    /// Newer versions of ssh have an option that skips the host key check for servers
+    /// behind a proxy, even with StrictHostKeyChecking. It must be switched off, but an
+    /// ssh that doesn't know it wouldn't start. Only a clear "unknown" leaves it out.
+    private static let proxyCheck: [String] = {
+        let option = "NoHostAuthenticationForProxyCommand=no"
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(filePath: program)
+        process.arguments = ["-F", "/dev/null", "-G", "-o", option, "example.invalid"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        guard (try? process.run()) != nil else { return [option] }
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return process.terminationStatus != 0 && text.lowercased().contains("bad configuration option") ? [] : [option]
+    }()
 
     private static func options(_ list: [String]) -> [String] { list.flatMap { ["-o", $0] } }
 
