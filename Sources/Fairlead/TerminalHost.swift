@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import SwiftTerm
+import FairleadKit
 
 /// A terminal with a process in it.
 ///
@@ -17,10 +18,18 @@ final class TerminalHost {
 
     init() {
         view.terminalDelegate = guardian
-        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        applySettings()
         view.nativeBackgroundColor = NSColor(srgbRed: 0.05, green: 0.08, blue: 0.10, alpha: 1)
         view.nativeForegroundColor = NSColor(srgbRed: 0.87, green: 0.92, blue: 0.94, alpha: 1)
         view.caretColor = NSColor(srgbRed: 0.53, green: 0.85, blue: 0.91, alpha: 1)
+    }
+
+    /// Font size, scrollback and the Option key, from the app's settings.
+    func applySettings() {
+        let size = CGFloat(Setting.terminalFontSize.value)
+        if view.font.pointSize != size || !view.font.isFixedPitch { view.font = .monospacedSystemFont(ofSize: size, weight: .regular) }
+        view.changeScrollback(Setting.terminalScrollback.value)
+        view.optionAsMetaKey = Setting.terminalOptionIsMeta.value
     }
 
     var processID: pid_t? {

@@ -29,7 +29,8 @@ final class Launch {
             let library = try Library(path: Self.file, vault: Self.vault)
             try? library.removeUnusedPasswords()
             let keys = URL(filePath: Self.file).deletingLastPathComponent().appending(path: "ssh-host-keys.json").path
-            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) })
+            model = AppModel(library: library, hostKeys: Result { try HostKeyStore.open(path: keys) },
+                             folder: URL(filePath: Self.file).deletingLastPathComponent(), signIn: DefaultSignIn(vault: Self.vault))
         } catch {
             problem = userMessage(error)
             if case CoreError.Damaged = error { canSetAside = true } else { canSetAside = false }
@@ -77,6 +78,12 @@ final class AppModel {
     var showsImport = false
     /// The item whose host key the user wants to forget.
     var forgetting: Item?
+    /// The session the user wants to close, while asking whether to.
+    var closing: Item?
+    var showsLog = false
+    let log: ActivityLog
+    let tools: ToolRunner
+    let signIn: DefaultSignIn
     private(set) var ssh: [String: SSHSession] = [:]
     /// Goes up when a host key is trusted or forgotten, to refresh the properties panel.
     private var hostKeyChanges = 0
@@ -84,9 +91,12 @@ final class AppModel {
     private let hostKeys: Result<HostKeyStore, any Error>
     private var quick: [String: Item] = [:]
 
-    init(library: Library, hostKeys: Result<HostKeyStore, any Error>) {
+    init(library: Library, hostKeys: Result<HostKeyStore, any Error>, folder: URL, signIn: DefaultSignIn) {
         self.library = library
         self.hostKeys = hostKeys
+        self.signIn = signIn
+        log = ActivityLog(file: LogFile(path: folder.appending(path: "activity.log").path))
+        tools = ToolRunner(store: ToolStore(path: folder.appending(path: "external-tools.json").path), log: log)
         applyBackupSettings()
         selection = library.items.first?.id
     }
@@ -98,13 +108,14 @@ final class AppModel {
 
     /// A saved connection, or a one-off from Quick connect.
     func sessionItem(_ id: String) -> Item? { library[id] ?? quick[id] }
+    func isQuick(_ id: String) -> Bool { quick[id] != nil }
 
     func markReviewed(_ ids: [String]) {
         attempt("Couldn't turn these on") { for id in Set(ids) { try library.markReviewed(id) } }
     }
 
     func wake(_ item: Item) {
-        attempt("Couldn't wake \(item.name)") { try WakeOnLAN.send(to: item.macAddress) }
+        if attempt("Couldn't wake \(item.name)", { try WakeOnLAN.send(to: item.macAddress) }) { log.add(.woken(.init(item))) }
     }
 
     /// Runs a change and shows a message if it is refused. Returns whether it worked.
@@ -112,6 +123,7 @@ final class AppModel {
     func attempt(_ title: String, _ change: () throws -> Void) -> Bool {
         do { try change(); return true } catch {
             notice = Notice(title: title, text: userMessage(error))
+            log.add(.changeRefused)
             return false
         }
     }
@@ -122,6 +134,7 @@ final class AppModel {
     }
 
     private func start(_ item: Item) {
+        guard toolsReady(for: item) else { return } // comes back here once they are done
         if item.kind == .ssh, ssh[item.id] == nil {
             do {
                 let session = try makeSession(item)
@@ -129,16 +142,17 @@ final class AppModel {
                 session.start()
             } catch {
                 notice = Notice(title: "No SSH connection was made", text: userMessage(error))
+                log.add(.connectionFailed(.init(item)))
                 return
             }
         }
-        layout.open(item.id)
+        openTab(item.id)
     }
 
     private func makeSession(_ item: Item) throws -> SSHSession {
         let id = item.id, isSaved = library[id] != nil
         // `effective` leaves out imported settings that nobody has reviewed yet.
-        let settings = isSaved ? try library.effective(for: id) : item.own
+        let settings = signIn.filling(isSaved ? try library.effective(for: id) : item.own, decides: decides(item))
         if let tunnel = settings[.tunnel], !tunnel.isEmpty {
             // Never connect directly instead: that could be another machine entirely.
             throw ConnectionProblem(message: tunnel == Field.missingTunnel
@@ -147,8 +161,8 @@ final class AppModel {
         }
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
-            options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "",
-            savedPassword: { [library] in isSaved ? try library.savedPassword(for: id) : nil },
+            options: addingTimeout(Setting.connectionTimeout.value, to: try sshOptionArguments(text: settings[.sshOptions] ?? "")), openingCommand: settings[.openingCommand] ?? "",
+            savedPassword: { [weak self] in try self?.password(for: item, username: settings[.username] ?? "") },
             savePassword: isSaved ? { [library] password in
                 if let item = library[id] { try library.save(item, password: .set(password)) }
             } : nil)
@@ -170,26 +184,31 @@ final class AppModel {
     func forgetKey(of item: Item) throws {
         try hostKeys.get().forget(host: item.host, port: item.port)
         hostKeyChanges += 1
+        log.add(.hostKeyForgotten(.init(item)))
     }
 
     func reveal(_ id: String) { selection = id; sidebarVisible = true }
 
     func closeSession(_ id: String) {
         ssh.removeValue(forKey: id)?.stop()
+        tools.cancel(id)
+        tools.finish(id)
         quick[id] = nil
         layout.close(id)
     }
 
     /// Starts over: with the item's current settings, and a new look at the host key.
-    func reconnectActive() {
-        guard let id = layout.activeTab, let item = sessionItem(id), item.kind == .ssh else { return }
+    func reconnectActive() { if let id = layout.activeTab { reconnect(id) } }
+
+    func reconnect(_ id: String) {
+        guard let item = sessionItem(id), item.kind == .ssh else { return }
         ssh.removeValue(forKey: id)?.stop()
         start(item)
     }
 
     var canReconnect: Bool { layout.activeTab.flatMap { ssh[$0] } != nil }
-    var connectedCount: Int { ssh.values.count { $0.phase == .connected } }
-    func stopAll() { ssh.values.forEach { $0.stop() } }
+    var connectedCount: Int { sessionStages.values.count { $0.stage == .connected } }
+    func stopAll() { ssh.values.forEach { $0.stop() }; tools.finishAll() }
 
     func quickConnect(_ text: String, kind: ItemKind) -> Bool {
         guard let target = parseQuickConnect(text: text) else { return false }
@@ -235,8 +254,10 @@ final class AppModel {
     /// Returns how many passwords the Keychain refused.
     func finishImport(_ plan: ImportPlan) throws -> Int {
         defer { reportBackupProblem() }
+        let before = library.items.count
         let refused = try library.importPlan(plan)
         if selection == nil { selection = library.items.first?.id }
+        log.add(.imported(connections: library.items.count - before, passwordsRefused: refused))
         return refused
     }
 
@@ -250,12 +271,15 @@ final class AppModel {
     func backUpNow() {
         if attempt("Couldn't back up", { try library.backUpNow() }) {
             notice = Notice(title: "Backed up", text: "This backup is kept until you delete it.")
+            log.add(.backedUp)
         }
     }
 
     func restore(_ name: String) -> Bool {
         defer { treeChanged() }
-        return attempt("Nothing was restored") { try library.restore(name) }
+        let worked = attempt("Nothing was restored") { try library.restore(name) }
+        log.add(worked ? .restored : .restoreFailed)
+        return worked
     }
 
     /// Checks every few minutes, so a Mac that sleeps a lot still gets its backups.
@@ -272,14 +296,16 @@ final class AppModel {
 
     /// Says once per launch that backups are failing, not on every edit.
     private func reportBackupProblem(_ text: String? = nil) {
-        guard let text = text ?? library.takeBackupProblem(), !reportedBackupProblem else { return }
+        guard let text = text ?? library.takeBackupProblem() else { return }
+        log.add(.backupFailed)
+        guard !reportedBackupProblem else { return }
         reportedBackupProblem = true
         notice = Notice(title: "Automatic backup failed", text: "\(text) Your changes are saved. Check the backup folder in Settings.")
     }
 
     func count(inside item: Item) -> Int { library.items.count { $0.id != item.id && library.isInside($0.id, item.id) } }
 
-    func closeActive() { if let id = layout.activeTab { closeSession(id) } }
+    func closeActive() { if let id = layout.activeTab { requestClose(id) } }
     func toggleSplit() { withAnimation(.snappy) { layout.toggleSplit() } }
     func toggleSidebar() { withAnimation(.snappy) { sidebarVisible.toggle() } }
 

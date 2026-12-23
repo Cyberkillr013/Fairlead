@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 import FairleadKit
 
 /// Debug builds only: `Fairlead --snapshot <folder>` draws the app's own windows to
@@ -70,6 +71,8 @@ enum DebugSnapshot {
             }
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+        await walkThroughSettings(model, folder)
+        await walkThroughTools(model, shot)
         model.selection = ids["legacy-hmi"]
         if let port = ProcessInfo.processInfo.environment["SNAPSHOT_SSH_PORT"].flatMap(UInt16.init) { await walkThroughSSH(model, port, shot) }
         await shot("dark")
@@ -77,13 +80,74 @@ enum DebugSnapshot {
         exit(0)
     }
 
+    /// Every settings page and the tool editor, in light and dark.
+    private static func walkThroughSettings(_ model: AppModel, _ folder: URL) async {
+        var ping = ExternalTool(), slow = ExternalTool()
+        ping.name = "Ping"; ping.program = "/sbin/ping"; ping.arguments = ["-c4", "{host}"]
+        slow.name = "Start VPN"; slow.program = "/bin/sleep"; slow.arguments = ["2"]; slow.waitsForExit = true
+        model.attempt("") { try model.tools.store.save([ping, slow]) }
+        func draw(_ view: some View, _ name: String) async {
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.toolbarStyle = .preference
+            window.contentViewController = NSHostingController(rootView: view)
+            window.orderFront(nil)
+            defer { window.close() }
+            for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                window.appearance = NSAppearance(named: appearance)
+                try? await Task.sleep(for: .milliseconds(400))
+                capture(window, to: folder.appendingPathComponent("\(name)-\(suffix).png"))
+            }
+        }
+        for page in SettingsView.Page.allCases { await draw(SettingsView(model: model, page: page), "settings-\(page)") }
+        await draw(ToolEditor(tool: ping, store: model.tools.store), "tool-editor")
+
+        // The real window too, for its tab bar.
+        let others = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let menu = NSApp.mainMenu?.items.first?.submenu
+        if let i = menu?.items.firstIndex(where: { $0.keyEquivalent == "," }) { menu?.performActionForItem(at: i) }
+        try? await Task.sleep(for: .milliseconds(1000))
+        if let window = NSApp.windows.first(where: { $0.isVisible && !others.contains(ObjectIdentifier($0)) }) {
+            capture(window, to: folder.appendingPathComponent("settings-window.png"))
+            window.close()
+        } else { print("FAILED: no settings window") }
+    }
+
+    /// Runs harmless tools through the real app code and looks at the log.
+    private static func walkThroughTools(_ model: AppModel, _ shot: (String) async -> Void) async {
+        guard let id = try? model.library.save(Item(new: .rdp, name: "behind-vpn", host: "vpn.corp.example", own: [.toolBefore: "Start VPN", .toolAfter: "Ping"])),
+              let lost = try? model.library.save(Item(new: .ssh, name: "tool-missing", host: "b.corp.example", own: [.toolBefore: "Not here"])) else { return print("FAILED: save") }
+        model.showsLog = true
+        model.connect(id)
+        await shot("tool-waiting-dark")
+        await wait("connects after the tool") { model.tools.gate(id) == nil && model.layout.openTabs.contains(id) }
+        model.closeSession(id)
+        await wait("runs the tool afterwards") { model.log.entries.contains { $0.text.hasPrefix("Started Ping") } }
+        model.connect(lost)
+        await wait("unknown tool stops the connection") { if case .failed = model.tools.gate(lost) { model.ssh[lost] == nil } else { false } }
+        model.log.add(.disconnected(.init(model.library[id]!), lost: true))
+        model.selection = nil
+        model.trackActiveSession()
+        await shot("log-dark")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await shot("log-light")
+        editorPage = .more
+        model.editing = model.library[lost]
+        await shot("editor-tools-light")
+        model.editing = nil
+        editorPage = nil
+        model.closing = model.library[id]
+        await shot("confirm-close-light")
+        model.closing = nil
+        try? await Task.sleep(for: .milliseconds(500))
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        model.closeSession(lost)
+        model.showsLog = false
+    }
+
     /// Signs in to a local fake server through the real app code: unknown key, wrong
     /// password, right password, typing, then a server whose key has changed.
     private static func walkThroughSSH(_ model: AppModel, _ port: UInt16, _ shot: (String) async -> Void) async {
-        func wait(_ what: String, _ done: () -> Bool) async {
-            for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
-            print(done() ? "ok: \(what)" : "FAILED: \(what)")
-        }
         var item = Item(new: .ssh, name: "fake", host: "127.0.0.1", own: [.username: "tester"])
         item.port = port
         guard let id = try? model.library.save(item) else { return print("FAILED: save") }
@@ -108,6 +172,11 @@ enum DebugSnapshot {
         await shot("ssh-connected")
         session.terminal.type("exit\r")
         await wait("ends") { if case .ended = session.phase { true } else { false } }
+        await wait("logs it all") {
+            let log = model.log.entries.map(\.text)
+            return ["Connecting to fake", "Trusted the host key of fake", "Connected to fake", "Disconnected from fake"].allSatisfy { text in log.contains { $0.hasPrefix(text) } }
+        }
+        await toolsAroundSSH(model, item)
 
         // Same address, another key: pretend the approved one was different.
         guard let other = ProcessInfo.processInfo.environment["SNAPSHOT_OTHER_KEY"].flatMap(parsePresentedKey) else { return }
@@ -121,9 +190,41 @@ enum DebugSnapshot {
         model.closeSession(id)
     }
 
+    /// A saved connection with a tool before and after, restarted from inside its tab.
+    private static func toolsAroundSSH(_ model: AppModel, _ base: Item) async {
+        var item = base
+        item.name = "with-tools"
+        item.own = [.username: "tester", .toolBefore: "Start VPN", .toolAfter: "Ping"]
+        guard let id = try? model.library.save(item) else { return print("FAILED: save") }
+        func count(_ text: String) -> Int { model.log.entries.count { $0.text.hasPrefix(text) && $0.text.contains("with-tools") } }
+        model.connect(id)
+        print(model.ssh[id] == nil ? "ok: waits for the tool" : "FAILED: connected before the tool")
+        for round in 1...2 {
+            await wait("asks for the password, round \(round)") { model.ssh[id]?.question != nil }
+            print(count("Started Start VPN") == round ? "ok: the tool ran first" : "FAILED: the tool didn't run first")
+            guard let session = model.ssh[id] else { return }
+            session.reply("Fake-Passw0rd", save: false)
+            await wait("connected") { session.phase == .connected }
+            session.terminal.type("exit\r")
+            await wait("the tool runs afterwards") { count("Started Ping") == round }
+            if round == 1 { session.start() } // what the tab's own Reconnect button does
+        }
+        model.closeSession(id)
+        print(count("Started Ping") == 2 ? "ok: only once per session" : "FAILED: ran again on closing")
+    }
+
+    private static func wait(_ what: String, _ done: () -> Bool) async {
+        for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(100)) }
+        print(done() ? "ok: \(what)" : "FAILED: \(what)")
+    }
+
     private static func capture(to url: URL) {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.canBecomeMain }),
-              let view = (window.attachedSheet ?? window).contentView?.superview,
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.canBecomeMain }) else { return }
+        capture(window, to: url)
+    }
+
+    private static func capture(_ window: NSWindow, to url: URL) {
+        guard let view = (window.attachedSheet ?? window).contentView?.superview,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)

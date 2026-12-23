@@ -1,0 +1,210 @@
+import SwiftUI
+import FairleadKit
+
+/// What a session is doing, whatever its protocol. RDP sessions belong in
+/// `AppModel.sessionStages` too: the log, the tools and "confirm" all go by it.
+enum SessionStage: Equatable {
+    case connecting, unknownKey(HostKey), changedKey(HostKey), connected, ended(lost: Bool)
+}
+
+struct SessionState: Equatable {
+    /// Tells a new session for the same connection from the old one.
+    var session: ObjectIdentifier
+    var stage: SessionStage
+    var trustedOnce = false
+}
+
+extension AppModel {
+    /// The state of every session that exists, by item id.
+    var sessionStages: [String: SessionState] {
+        ssh.mapValues { session in
+            let stage: SessionStage = switch session.phase {
+            case .connecting: .connecting
+            case .unknownKey(let key): .unknownKey(key)
+            case .changedKey(_, let presented): .changedKey(presented)
+            case .connected: .connected
+            case .ended(let title, _): .ended(lost: title == "Connection lost")
+            }
+            return SessionState(session: ObjectIdentifier(session), stage: stage, trustedOnce: session.trustedOnce)
+        }
+    }
+
+    // MARK: Closing
+
+    /// Closes a session, after asking if the user wants to be asked.
+    func requestClose(_ id: String) {
+        let asks = switch Setting.confirmCloseTab.value {
+        case .always: true
+        case .connected: sessionStages[id]?.stage == .connected
+        case .never: false
+        }
+        if asks, let item = sessionItem(id) { closing = item } else { closeSession(id) }
+    }
+
+    /// How many sessions to mention before quitting, or `nil` to just quit.
+    var countToConfirmQuitting: Int? {
+        let count = switch Setting.confirmQuit.value {
+        case .always: layout.openTabs.count
+        case .connected: connectedCount
+        case .never: 0
+        }
+        return count > 0 ? count : nil
+    }
+
+    // MARK: Tabs and tree
+
+    func openTab(_ id: String) { layout.open(id, nextToActive: Setting.opensTabsNextToCurrent.value) }
+
+    func trackActiveSession() {
+        guard Setting.tracksActiveSession.value, let id = layout.activeTab, library[id] != nil else { return }
+        selection = id
+    }
+
+    func tabTitle(_ item: Item, showsProtocol: Bool, showsUsername: Bool) -> String {
+        var title = showsProtocol ? "\(item.kind == .ssh ? "SSH" : "RDP"): \(item.name)" : item.name
+        if showsUsername, let user = try? connectionSettings(item)[.username], !user.isEmpty { title += " (\(user))" }
+        return title
+    }
+
+    // MARK: Signing in
+
+    /// Whether the item or one of its folders sets this, so that the app's default doesn't apply.
+    func decides(_ item: Item) -> (Field) -> Bool {
+        { [library, isQuick = isQuick(item.id)] field in
+            if isQuick { return item.own[field] != nil }
+            // An item that is gone gets no defaults.
+            return library[item.id] == nil || library.resolve(field, for: item.id).sourceId != nil
+        }
+    }
+
+    /// Everything to connect with, including the default username and domain.
+    func connectionSettings(_ item: Item) throws -> [Field: String] {
+        signIn.filling(isQuick(item.id) ? item.own : try library.effective(for: item.id), decides: decides(item))
+    }
+
+    /// The saved password for a session that signs in as `username`: the connection's, or the default one.
+    func password(for item: Item, username: String) throws -> String? {
+        if library[item.id] != nil, let saved = try library.savedPassword(for: item.id) { return saved }
+        return try signIn.password(user: username, kind: item.kind, decides: decides(item))
+    }
+
+    // MARK: Opening again at launch
+
+    func reopenSessions() {
+        guard Setting.reopensSessions.value else { return }
+        for id in UserDefaults.standard.stringArray(forKey: Setting.openSessions) ?? [] { connect(id) }
+    }
+
+    func rememberOpenSessions() {
+        if Setting.reopensSessions.value {
+            UserDefaults.standard.set(layout.openTabs.filter { library[$0] != nil }, forKey: Setting.openSessions)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Setting.openSessions)
+        }
+    }
+
+    // MARK: Watching sessions
+
+    /// Logs what sessions do and runs the tools that follow them. Not `onChange`,
+    /// because views may pause while the window is hidden.
+    func watchSessions() async {
+        var before: [String: SessionState] = [:], places: [String: ActivityEvent.Place] = [:]
+        for await now in Observations({ self.sessionStages }) {
+            for (id, state) in now where before[id] != state {
+                if let item = sessionItem(id) { places[id] = .init(item) }
+                guard let place = places[id] else { continue }
+                var old = before[id]
+                if let last = old, last.session != state.session { sessionGone(last, place); old = nil }
+                sessionChanged(id, place, from: old, to: state)
+            }
+            for (id, last) in before where now[id] == nil {
+                if let place = places.removeValue(forKey: id) { sessionGone(last, place) }
+            }
+            before = now
+        }
+    }
+
+    private func sessionGone(_ last: SessionState, _ place: ActivityEvent.Place) {
+        if last.stage == .connected { log.add(.disconnected(place, lost: false)) }
+    }
+
+    private func sessionChanged(_ id: String, _ place: ActivityEvent.Place, from old: SessionState?, to new: SessionState) {
+        if case .unknownKey(let key) = old?.stage {
+            switch new.stage {
+            case .connecting, .connected: log.add(.hostKeyTrusted(place, key, remembered: !new.trustedOnce))
+            default: break
+            }
+        }
+        switch new.stage {
+        case .connecting:
+            if case .ended = old?.stage, let item = library[id], let settings = try? library.effective(for: id), !ToolNames(settings).isEmpty {
+                // Restarted from inside the tab, past the tools. Do it properly.
+                reconnect(item.id)
+            } else if case .unknownKey = old?.stage {} else { log.add(.connecting(place)) }
+        case .unknownKey: break
+        case .changedKey(let key): log.add(.hostKeyChanged(place, key))
+        case .connected: log.add(.connected(place))
+        case .ended(let lost):
+            switch old?.stage {
+            case .connected: log.add(.disconnected(place, lost: lost))
+            case .unknownKey: log.add(.hostKeyDeclined(place))
+            case .changedKey: break
+            default: log.add(.connectionFailed(place))
+            }
+            tools.finish(id)
+        }
+    }
+}
+
+/// Connects the settings to the running app.
+struct SettingsBehavior: ViewModifier {
+    let model: AppModel
+    @AppStorage(Setting.reopensSessions) private var reopens
+    @AppStorage(Setting.showsLogOnError) private var showsLogOnError
+    @AppStorage(Setting.terminalFontSize) private var fontSize
+    @AppStorage(Setting.terminalScrollback) private var scrollback
+    @AppStorage(Setting.terminalOptionIsMeta) private var optionIsMeta
+
+    func body(content: Content) -> some View {
+        content
+            .task { await model.watchSessions() }
+            .onAppear { if !Self.isSnapshot { model.reopenSessions() } }
+            .onChange(of: model.layout.openTabs) { remember() }
+            .onChange(of: reopens) { remember() }
+            .onChange(of: model.layout.activeTab) { model.trackActiveSession() }
+            .onChange(of: model.log.entries.last?.id) {
+                if showsLogOnError, model.log.entries.last?.level == .error { model.showsLog = true }
+            }
+            .onChange(of: [fontSize, scrollback, optionIsMeta ? 1 : 0]) { model.ssh.values.forEach { $0.terminal.applySettings() } }
+    }
+
+    private func remember() { if !Self.isSnapshot { model.rememberOpenSessions() } }
+
+    /// Snapshots use example data and must leave the preferences alone.
+    private static var isSnapshot: Bool {
+        #if DEBUG
+        DebugSnapshot.isRequested
+        #else
+        false
+        #endif
+    }
+}
+
+struct ConfirmClosingAlert: ViewModifier {
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        content.alert("Disconnect “\(model.closing?.name ?? "")”?", isPresented: Binding(
+            get: { model.closing != nil }, set: { if !$0 { model.closing = nil } }), presenting: model.closing) { item in
+            Button("Disconnect") { model.closeSession(item.id) }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This closes the tab. You can choose when Fairlead asks in Settings, General.") }
+    }
+}
+
+extension AppStorage {
+    init(_ key: SettingKey<Bool>) where Value == Bool { self.init(wrappedValue: key.standard, key.name) }
+    init(_ key: SettingKey<Int>) where Value == Int { self.init(wrappedValue: key.standard, key.name) }
+    init(_ key: SettingKey<String>) where Value == String { self.init(wrappedValue: key.standard, key.name) }
+    init(_ key: SettingKey<Value>) where Value: RawRepresentable, Value.RawValue == String { self.init(wrappedValue: key.standard, key.name) }
+}

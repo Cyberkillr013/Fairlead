@@ -25,6 +25,7 @@ struct ConnectionTree: NSViewRepresentable {
         tree.dataSource = context.coordinator
         tree.delegate = context.coordinator
         tree.target = context.coordinator
+        tree.action = #selector(Coordinator.singleClicked)
         tree.doubleAction = #selector(Coordinator.activateClicked)
         tree.onReturn = { [weak c = context.coordinator] in c?.activate(row: tree.selectedRow) }
         let menu = NSMenu()
@@ -81,6 +82,7 @@ struct ConnectionTree: NSViewRepresentable {
         private var byParent: [String?: [Item]] = [:]
         private var collapsed: Set<String> = []
         private var isUpdating = false
+        private var shownSelection: String?
 
         init(model: AppModel) { self.model = model }
 
@@ -97,10 +99,27 @@ struct ConnectionTree: NSViewRepresentable {
                 expand(nil)
                 tree.sizeLastColumnToFit()
             }
+            if selection != shownSelection {
+                shownSelection = selection
+                if let selection { reveal(selection) }
+            }
             let row = selection.flatMap { refs[$0] }.map { tree.row(forItem: $0) } ?? -1
             if row != tree.selectedRow {
                 if row >= 0 { tree.selectRowIndexes([row], byExtendingSelection: false) } else { tree.deselectAll(nil) }
             }
+        }
+
+        /// Opens the folders around an item that something else selected.
+        private func reveal(_ id: String) {
+            guard let tree, snapshot?.visible.contains(id) == true else { return }
+            var folders: [String] = [], next = byID[id]?.parent
+            while let folder = next, !folders.contains(folder) { folders.append(folder); next = byID[folder]?.parent }
+            for folder in folders.reversed() {
+                collapsed.remove(folder)
+                tree.expandItem(ref(folder))
+            }
+            let row = tree.row(forItem: ref(id))
+            if row >= 0 { tree.scrollRowToVisible(row) }
         }
 
         private func expand(_ parent: String?) {
@@ -129,7 +148,17 @@ struct ConnectionTree: NSViewRepresentable {
             else { tree.animator().expandItem(ref) }
         }
 
-        @objc func activateClicked() { activate(row: tree?.clickedRow ?? -1) }
+        @objc func activateClicked() {
+            // With "single click connects", the first click of the two already did.
+            if Setting.singleClickConnects.value, let row = tree?.clickedRow, row >= 0, item(tree?.item(atRow: row))?.isFolder == false { return }
+            activate(row: tree?.clickedRow ?? -1)
+        }
+
+        @objc func singleClicked() {
+            guard let tree, tree.clickedRow >= 0, let item = item(tree.item(atRow: tree.clickedRow)), !item.isFolder else { return }
+            if Setting.singleClickConnects.value { model.connect(item.id) }
+            else if Setting.singleClickSwitches.value, model.layout.openTabs.contains(item.id) { model.layout.open(item.id) }
+        }
 
         // MARK: Data source
 
@@ -228,12 +257,31 @@ struct ConnectionTree: NSViewRepresentable {
             } else {
                 add("Connect", #selector(connectItem))
                 if !item.macAddress.isEmpty { add("Wake", #selector(wakeItem)) }
+                addTools(to: menu, for: item)
                 add(item.favorite ? "Remove from Favorites" : "Add to Favorites", #selector(favoriteItem))
                 menu.addItem(.separator())
             }
             add("Edit…", #selector(editItem))
             if item.kind != .folder { add("Duplicate", #selector(duplicateItem)) }
             add("Delete…", #selector(deleteItem))
+        }
+
+        private func addTools(to menu: NSMenu, for item: Item) {
+            let entry = NSMenuItem(title: "Run External Tool", action: nil, keyEquivalent: ""), list = NSMenu()
+            for tool in model.tools.store.tools {
+                let choice = NSMenuItem(title: tool.name, action: #selector(runTool), keyEquivalent: "")
+                choice.target = self
+                choice.representedObject = [item.id, tool.name]
+                list.addItem(choice)
+            }
+            guard list.numberOfItems > 0 else { return }
+            entry.submenu = list
+            menu.addItem(entry)
+        }
+
+        @objc private func runTool(_ sender: NSMenuItem) {
+            guard let choice = sender.representedObject as? [String], choice.count == 2 else { return }
+            model.runTool(choice[1], for: choice[0])
         }
 
         private func id(_ sender: NSMenuItem) -> String { sender.representedObject as? String ?? "" }

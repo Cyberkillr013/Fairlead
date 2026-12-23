@@ -32,7 +32,9 @@ struct SessionPane: View {
                 if !pane.tabs.isEmpty { tabStrip(pane) }
                 Group {
                     if let id = pane.active, let item = model.sessionItem(id) {
-                        if let session = model.ssh[id] {
+                        if let gate = model.tools.gate(id) {
+                            ToolGateView(item: item, gate: gate)
+                        } else if let session = model.ssh[id] {
                             SSHSessionView(session: session)
                         } else {
                             DemoSession(item: item)
@@ -73,6 +75,10 @@ struct SessionPane: View {
 struct SessionTab: View {
     let item: Item, active: Bool
     @Environment(AppModel.self) private var model
+    @AppStorage(Setting.tabsShowProtocol) private var showsProtocol
+    @AppStorage(Setting.tabsShowUsername) private var showsUsername
+    @AppStorage(Setting.marksQuickConnectTabs) private var marksQuick
+    @AppStorage(Setting.doubleClickClosesTab) private var doubleClickCloses
 
     var body: some View {
         HStack(spacing: 4) {
@@ -80,13 +86,18 @@ struct SessionTab: View {
                 Circle().fill(color).frame(width: 9, height: 9).overlay { Circle().stroke(.primary.opacity(0.3)) }
                     .padding(.leading, 10).padding(.trailing, -8).accessibilityHidden(true)
             }
-            Button { model.layout.open(item.id); model.selection = item.id } label: {
-                Label(item.name, systemImage: item.kind == .rdp ? "display" : "terminal")
+            if marksQuick, model.isQuick(item.id) {
+                Image(systemName: "bolt.fill").font(.system(size: 9)).padding(.leading, 10).padding(.trailing, -8)
+                    .help("Quick connect, not saved").accessibilityLabel("Quick connect")
+            }
+            Button { model.layout.open(item.id); model.trackActiveSession() } label: {
+                Label(model.tabTitle(item, showsProtocol: showsProtocol, showsUsername: showsUsername), systemImage: item.kind == .rdp ? "display" : "terminal")
                     .fontWeight(active ? .semibold : .regular).lineLimit(1)
                     .padding(.leading, 12).frame(height: 30).contentShape(.rect)
             }
             .accessibilityAddTraits(active ? .isSelected : [])
-            Button("Close \(item.name)", systemImage: "xmark") { model.closeSession(item.id) }
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if doubleClickCloses { model.requestClose(item.id) } })
+            Button("Close \(item.name)", systemImage: "xmark") { model.requestClose(item.id) }
                 .labelStyle(.iconOnly).font(.system(size: 9, weight: .bold))
                 .frame(width: 24, height: 24).contentShape(.rect)
         }
@@ -97,7 +108,7 @@ struct SessionTab: View {
         .contextMenu {
             Button("Move to Other Side") { withAnimation(.snappy) { model.layout.moveToOtherPane(item.id) } }
                 .disabled(!model.layout.canSplit)
-            Button("Disconnect") { model.closeSession(item.id) }
+            Button("Disconnect") { model.requestClose(item.id) }
         }
     }
 }
