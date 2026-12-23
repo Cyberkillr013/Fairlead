@@ -1,8 +1,8 @@
 // Fairlead's own small interface to RDP. Nothing from FreeRDP appears here.
 //
 // One `fairlead_rdp` is one connection attempt: create, connect once, disconnect, free.
-// Every callback runs on that connection's private thread, one at a time, and pointers
-// passed to a callback are valid only until it returns. See docs/rdp.md.
+// Every callback except read_file() runs on that connection's private thread, one at a time,
+// and pointers passed to a callback are valid only until it returns. See docs/rdp.md.
 #ifndef FAIRLEAD_RDP_H
 #define FAIRLEAD_RDP_H
 
@@ -105,6 +105,21 @@ typedef struct {
 	// Whether the server can change the desktop size. Comes with `true` shortly after
 	// connecting, or never. Without it, scale the picture instead.
 	void (*resizable)(void *ctx, bool can_resize);
+	// Whether the server took the offer (its answer to our format list). Then paste. Comes
+	// once for an offer, possibly before fairlead_rdp_offer_files has returned; not at all if
+	// the app replaced or withdrew the offer first, or the connection ended.
+	void (*files_offered)(void *ctx, uint32_t offer, bool accepted);
+	// The server reads a part of an offered file. Returns the number of bytes, 0 at the end,
+	// -1 on failure. Fewer than `size` is fine: the rest is asked for next. A file that ends
+	// before its announced size makes the server's copy fail.
+	// Never on the connection's thread, so that a slow disk doesn't stop the picture: these
+	// calls come one at a time on a thread of their own. Not called for anything but the
+	// current offer, an existing index that isn't a folder, and offset < size. A call may
+	// still be running when the offer is replaced or withdrawn; its result is thrown away.
+	// None runs any more at STATE_CLOSED. Never call fairlead_rdp_free in here.
+	// NULL = the server is told that files cannot be pasted.
+	int64_t (*read_file)(void *ctx, uint32_t offer, uint32_t index, uint64_t offset,
+	                     uint8_t *buffer, uint32_t size);
 } fairlead_rdp_callbacks;
 
 // Zero-initialise, then fill in. Every zero is the safe choice. Strings are copied.
@@ -128,7 +143,9 @@ typedef struct {
 	bool share_smartcards;
 	const char *share_folder;      // full path of one folder, NULL = none
 	const char *share_folder_name; // name shown on the server, NULL = "Mac"
-	bool share_clipboard; // text only, both directions; see fairlead_rdp_set_clipboard
+	// Text in both directions, files only to the server; see fairlead_rdp_set_clipboard and
+	// fairlead_rdp_offer_files.
+	bool share_clipboard;
 
 	// Stronger security: refuse servers without TLS 1.3. Not together with allow_tls10.
 	bool require_tls13;
@@ -182,8 +199,9 @@ void fairlead_rdp_disconnect(fairlead_rdp *rdp);
 
 // Disconnects, waits for the connection's thread, and frees everything. No callback runs
 // after this returns. It waits for a running callback, so do not call it from the main
-// thread while decide() waits for the main thread. Calling it inside a callback is fine;
-// then the memory is freed when the thread ends. NULL is ignored.
+// thread while decide() or read_file() waits for the main thread. Calling it inside a callback
+// other than read_file() is fine; then the memory is freed when the thread ends. NULL is
+// ignored.
 void fairlead_rdp_free(fairlead_rdp *rdp);
 
 // Input. Safe from any thread; ignored while not connected.
@@ -224,12 +242,36 @@ void fairlead_rdp_request_size(fairlead_rdp *rdp, uint32_t width, uint32_t heigh
 bool fairlead_rdp_can_resize(fairlead_rdp *rdp);
 
 // Gives the server the Mac's clipboard text, replacing what was given before; 0 units
-// withdraws it. The server gets nothing but text passed in here. Text the server itself
+// withdraws it. Either way files on offer are withdrawn. The server gets no other text. Text the server itself
 // sent last is recognised and not sent back. Text ends at the first NUL. Returns false if
 // the text was not taken: not connected, `share_clipboard` off, or longer than
 // FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS. Safe from any thread.
 #define FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS (4u * 1024 * 1024) // 8 MB
 bool fairlead_rdp_set_clipboard(fairlead_rdp *rdp, const uint16_t *utf16, size_t units);
+
+typedef struct {
+	// Relative path in UTF-8 with / between parts, e.g. "folder/a.txt"; folders before what is
+	// in them. The server sees this name, so never pass a path of the Mac.
+	const char *name;
+	bool folder;
+	uint64_t size;    // 0 for folders
+	int64_t modified; // seconds since 1970
+} fairlead_rdp_file;
+
+// Offers files, replacing what was on the clipboard. Returns the offer's number, or 0 if
+// refused: not connected, no share_clipboard, no read_file(), the server can't take files (also
+// in the first moments of a session), or a bad list. Names must work on Windows: at most 259
+// UTF-16 units; no part that is empty, "." or "..", contains a control character or one of
+// \ : * ? " < > |, ends with a dot or space, or names a device such as NUL or COM1.txt; no two
+// names that differ only in case; and every folder in a name must be on the list. Files of 4 GB
+// and more need a server that supports them. After a refusal the old clipboard stays.
+// Everything is copied. The offer ends when it is replaced or withdrawn, when something is
+// copied on the server, and with the connection. Safe from any thread.
+#define FAIRLEAD_RDP_MAX_FILES 10000
+uint32_t fairlead_rdp_offer_files(fairlead_rdp *rdp, const fairlead_rdp_file *files, size_t count);
+// After this the server can read none of them any more. Does not wait for a read_file() that is
+// running. Safe from any thread.
+void fairlead_rdp_withdraw_files(fairlead_rdp *rdp);
 
 // Short English text for an error; never NULL.
 const char *fairlead_rdp_error_text(fairlead_rdp_error error);

@@ -10,6 +10,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
+#include <wctype.h>
+#include <xlocale.h>
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -36,6 +38,7 @@
 #include <freerdp/transport_io.h>
 #include <winpr/user.h>
 #include <winpr/input.h>
+#include <winpr/shell.h>
 #include <winpr/synch.h>
 #include <winpr/wlog.h>
 
@@ -50,6 +53,18 @@
 #define MAX_QUEUED_INPUT 4096
 #define MAX_CURSOR_SIZE 384
 #define MAX_CLIPBOARD_BYTES ((size_t)FAIRLEAD_RDP_CLIPBOARD_MAX_UNITS * 2)
+// Files for the server. More than MAX_FILE_PART in one request is refused rather than answered
+// with less, which some programs would take for the end of the file. Requests wait in a queue;
+// a server that lets it overflow is disconnected.
+#define MAX_FILE_PART (8u * 1024 * 1024)
+#define MAX_READ (1024u * 1024) // for one call of read_file, so that a withdrawal is noticed
+#define MAX_FILE_REQUESTS 256
+#define MAX_DATA_REQUESTS 16
+#define MAX_LOCKS 32
+#define MAX_FILE_NAME 259 // UTF-16 units; a FILEDESCRIPTORW has room for them and a NUL
+// Ids of our two clipboard formats. Any numbers in this range do; the names count.
+#define FORMAT_FILE_LIST 0xC0F1u
+#define FORMAT_FILE_CONTENTS 0xC0F2u
 // Longest message of a channel that is put together in memory; FreeRDP itself would let
 // the server go up to 4 GB.
 #define MAX_CHANNEL_MESSAGE (16u * 1024 * 1024)
@@ -110,6 +125,24 @@ typedef struct {
 	uint32_t surfaces[UINT16_MAX + 1], cached[UINT16_MAX + 1]; // pixels by id, 0 = not there
 } graphics_t;
 
+typedef struct {
+	uint64_t size;
+	bool folder;
+} file_entry;
+
+typedef struct {
+	uint32_t stream, index, flags, length;
+	uint32_t offer; // 0 = to be refused
+	uint64_t offset;
+} file_request;
+
+typedef struct {
+	bool ready, good;
+	uint32_t stream, offer;
+	uint8_t *data;
+	size_t len;
+} file_answer;
+
 struct fairlead_rdp {
 	fairlead_rdp_callbacks callbacks;
 	void *ctx;
@@ -169,6 +202,36 @@ struct fairlead_rdp {
 	size_t clip_remote_units;
 	bool clip_remote_seen;                 // clip_remote_hash is what the server sent last
 	uint8_t clip_remote_hash[SHA256_DIGEST_LENGTH];
+	pcCliprdrClientFormatListResponse clip_accept_list; // FreeRDP's own, see clip_accept_list
+	uint32_t clip_flags;                   // what the server's clipboard can do, CB_...
+	bool clip_takes_files;
+	uint32_t lists_sent, lists_answered;   // format lists; the server answers them in order
+	uint32_t data_requests[MAX_DATA_REQUESTS]; // formats the server waits for, oldest first
+	size_t data_request_count;
+
+	// The files on offer: none if `file_entries` is NULL.
+	file_entry *file_entries;
+	size_t file_count;
+	uint8_t *file_list; // the message with their names
+	size_t file_list_len;
+	uint32_t file_offer;      // number of the latest offer, 0 = there never was one
+	uint32_t file_list_number; // of the format list that announced it, 0 = not sent yet
+	bool files_accepted;
+	bool files_answer, files_answer_good; // waiting for files_offered()
+	uint32_t files_answer_offer;
+	struct {
+		bool used;
+		uint32_t id, offer;
+	} file_locks[MAX_LOCKS];
+	size_t next_file_lock;
+	// Requests go through a thread of their own, which is the only one to call read_file(),
+	// and their answers back to the connection's thread, one at a time.
+	file_request file_requests[MAX_FILE_REQUESTS]; // a ring
+	size_t file_request_first, file_request_count;
+	file_answer file_answer;
+	pthread_cond_t files_changed;
+	pthread_t file_thread;
+	bool file_thread_runs, files_stopped;
 };
 
 // MARK: Helpers
@@ -567,7 +630,10 @@ static bool apply_settings(fairlead_rdp *rdp, rdpSettings *s)
 		{ FreeRDP_DeviceScaleFactor, scale >= 180 ? 180 : scale >= 140 ? 140 : 100 },
 		{ FreeRDP_ColorDepth, o->color_depth },
 		{ FreeRDP_ConnectionType, o->network_type },
-		{ FreeRDP_ClipboardFeatureMask, CLIPRDR_FLAG_LOCAL_TO_REMOTE | CLIPRDR_FLAG_REMOTE_TO_LOCAL },
+		// Never files from the server: FreeRDP removes them from what the server offers.
+		{ FreeRDP_ClipboardFeatureMask,
+		  CLIPRDR_FLAG_LOCAL_TO_REMOTE | CLIPRDR_FLAG_REMOTE_TO_LOCAL |
+		      (rdp->callbacks.read_file ? CLIPRDR_FLAG_LOCAL_TO_REMOTE_FILES : 0) },
 		// First probe after half the time, then three more in the other half.
 		{ FreeRDP_TcpKeepAliveDelay, LOST_AFTER / 2 },
 		{ FreeRDP_TcpKeepAliveInterval, 2 },
@@ -905,20 +971,66 @@ static bool limit_graphics(fairlead_rdp *rdp, RdpgfxClientContext *gfx)
 
 // MARK: Clipboard, server side (these run on FreeRDP's clipboard thread)
 
+// Takes the files away; `lock` is held. `tell` = the app did not ask for this, so it hears
+// about an offer that was still open.
+static void drop_files(fairlead_rdp *rdp, bool tell)
+{
+	if (!tell) {
+		rdp->files_answer = false;
+	} else if (rdp->file_entries && !rdp->files_accepted) {
+		rdp->files_answer = true;
+		rdp->files_answer_good = false;
+		rdp->files_answer_offer = rdp->file_offer;
+		SetEvent(rdp->wake);
+	}
+	wipe_free_bytes(rdp->file_list, rdp->file_list_len);
+	free(rdp->file_entries);
+	rdp->file_list = NULL;
+	rdp->file_entries = NULL;
+	rdp->file_list_len = rdp->file_count = 0;
+	rdp->file_list_number = 0;
+	rdp->files_accepted = false;
+}
+
+static UINT clip_server_capabilities(CliprdrClientContext *clip,
+                                     const CLIPRDR_CAPABILITIES *capabilities)
+{
+	fairlead_rdp *rdp = clip->custom;
+	// FreeRDP passes on exactly one set, of this type.
+	const CLIPRDR_GENERAL_CAPABILITY_SET *general =
+	    (const CLIPRDR_GENERAL_CAPABILITY_SET *)capabilities->capabilitySets;
+	pthread_mutex_lock(&rdp->lock);
+	rdp->clip_flags = general->generalFlags;
+	pthread_mutex_unlock(&rdp->lock);
+	return CHANNEL_RC_OK;
+}
+
 static UINT clip_monitor_ready(CliprdrClientContext *clip, const CLIPRDR_MONITOR_READY *ready)
 {
 	(void)ready;
 	fairlead_rdp *rdp = clip->custom;
-	// No files are announced. FreeRDP ends the connection if the server asks for one anyway.
-	CLIPRDR_GENERAL_CAPABILITY_SET general = { .capabilitySetType = CB_CAPSTYPE_GENERAL,
-		                                       .capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN,
-		                                       .version = CB_CAPS_VERSION_2,
-		                                       .generalFlags = CB_USE_LONG_FORMAT_NAMES };
+	// FreeRDP leaves out what the server did not announce. Without the flags for files it ends
+	// the connection if the server asks for one anyway.
+	const uint32_t for_files = CB_STREAM_FILECLIP_ENABLED | CB_FILECLIP_NO_FILE_PATHS |
+	                           CB_CAN_LOCK_CLIPDATA | CB_HUGE_FILE_SUPPORT_ENABLED;
+	CLIPRDR_GENERAL_CAPABILITY_SET general = {
+		.capabilitySetType = CB_CAPSTYPE_GENERAL,
+		.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN,
+		.version = CB_CAPS_VERSION_2,
+		.generalFlags = CB_USE_LONG_FORMAT_NAMES | (rdp->callbacks.read_file ? for_files : 0),
+	};
 	const CLIPRDR_CAPABILITIES capabilities = { .cCapabilitiesSets = 1,
 		                                        .capabilitySets =
 		                                            (CLIPRDR_CAPABILITY_SET *)&general };
 	const UINT result = clip->ClientCapabilities(clip, &capabilities);
 	pthread_mutex_lock(&rdp->lock);
+	// The server's clipboard started, perhaps again: it knows of no earlier list or lock.
+	drop_files(rdp, true);
+	rdp->lists_sent = rdp->lists_answered = 0;
+	memset(rdp->file_locks, 0, sizeof(rdp->file_locks));
+	// The names of the formats for files do not fit into the short form.
+	const uint32_t needed = CB_STREAM_FILECLIP_ENABLED | CB_USE_LONG_FORMAT_NAMES;
+	rdp->clip_takes_files = rdp->callbacks.read_file && (rdp->clip_flags & needed) == needed;
 	rdp->clip_ready = rdp->clip_offer = true; // the protocol wants a list now, even if empty
 	SetEvent(rdp->wake);
 	pthread_mutex_unlock(&rdp->lock);
@@ -929,6 +1041,21 @@ static UINT clip_ask(CliprdrClientContext *clip)
 {
 	const CLIPRDR_FORMAT_DATA_REQUEST request = { .requestedFormatId = CF_UNICODETEXT };
 	return clip->ClientFormatDataRequest(clip, &request);
+}
+
+// Every list of the server is accepted through this, also one with nothing but files, which
+// FreeRDP does not show to clip_server_formats.
+static UINT clip_accept_list(CliprdrClientContext *clip,
+                             const CLIPRDR_FORMAT_LIST_RESPONSE *response)
+{
+	fairlead_rdp *rdp = clip->custom;
+	pthread_mutex_lock(&rdp->lock);
+	// The server's clipboard has new content. If it has not accepted our files yet, they are
+	// newer than that.
+	if (rdp->files_accepted)
+		drop_files(rdp, true);
+	pthread_mutex_unlock(&rdp->lock);
+	return rdp->clip_accept_list(clip, response);
 }
 
 static UINT clip_server_formats(CliprdrClientContext *clip, const CLIPRDR_FORMAT_LIST *list)
@@ -1017,29 +1144,213 @@ static UINT clip_server_data(CliprdrClientContext *clip, const CLIPRDR_FORMAT_DA
 	return again ? clip_ask(clip) : CHANNEL_RC_OK;
 }
 
+// Requests are only noted here and answered by send_clipboard_answer, which waits until the
+// answer before is on its way. Otherwise a server could make us pile up answers in memory.
 static UINT clip_server_wants_data(CliprdrClientContext *clip,
                                    const CLIPRDR_FORMAT_DATA_REQUEST *request)
 {
 	fairlead_rdp *rdp = clip->custom;
-	uint8_t *copy = NULL;
-	size_t len = 0;
 	pthread_mutex_lock(&rdp->lock);
-	if (request->requestedFormatId == CF_UNICODETEXT && rdp->clip_local) {
-		len = rdp->clip_local_len;
-		copy = malloc(len);
-		if (copy)
-			memcpy(copy, rdp->clip_local, len);
+	// Servers ask for one thing at a time.
+	const bool room = rdp->data_request_count < MAX_DATA_REQUESTS;
+	if (room)
+		rdp->data_requests[rdp->data_request_count++] = request->requestedFormatId;
+	SetEvent(rdp->wake);
+	pthread_mutex_unlock(&rdp->lock);
+	return room ? CHANNEL_RC_OK : ERROR_INVALID_DATA; // which ends the connection
+}
+
+static UINT clip_server_answers_list(CliprdrClientContext *clip,
+                                     const CLIPRDR_FORMAT_LIST_RESPONSE *response)
+{
+	fairlead_rdp *rdp = clip->custom;
+	const bool good = (response->common.msgFlags & CB_RESPONSE_OK) &&
+	                  !(response->common.msgFlags & CB_RESPONSE_FAIL);
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->lists_answered != rdp->lists_sent) { // otherwise it answers nothing
+		rdp->lists_answered++;
+		if (rdp->file_entries && !rdp->files_accepted &&
+		    rdp->file_list_number == rdp->lists_answered) {
+			if (good) {
+				rdp->files_accepted = true;
+				rdp->files_answer = rdp->files_answer_good = true;
+				rdp->files_answer_offer = rdp->file_offer;
+				SetEvent(rdp->wake);
+			} else {
+				drop_files(rdp, true);
+			}
+		}
 	}
 	pthread_mutex_unlock(&rdp->lock);
-	const CLIPRDR_FORMAT_DATA_RESPONSE response = {
-		.common.msgType = CB_FORMAT_DATA_RESPONSE,
-		.common.msgFlags = copy ? CB_RESPONSE_OK : CB_RESPONSE_FAIL,
-		.common.dataLen = copy ? (UINT32)len : 0,
-		.requestedFormatData = copy,
-	};
-	const UINT result = clip->ClientFormatDataResponse(clip, &response);
-	wipe_free_bytes(copy, len);
-	return result;
+	return CHANNEL_RC_OK;
+}
+
+// A lock is meant to keep files readable after the clipboard has changed. Ours keeps nothing:
+// it only notes which offer the server's number stands for, so that a copy still running from
+// an older offer fails instead of continuing with the bytes of a newer one.
+static UINT clip_server_locks(CliprdrClientContext *clip, const CLIPRDR_LOCK_CLIPBOARD_DATA *lock)
+{
+	fairlead_rdp *rdp = clip->custom;
+	pthread_mutex_lock(&rdp->lock);
+	size_t slot = MAX_LOCKS;
+	for (size_t i = 0; i < MAX_LOCKS; i++)
+		if (rdp->file_locks[i].used && rdp->file_locks[i].id == lock->clipDataId)
+			slot = i;
+	if (slot == MAX_LOCKS) { // the oldest one goes
+		slot = rdp->next_file_lock;
+		rdp->next_file_lock = (slot + 1) % MAX_LOCKS;
+	}
+	rdp->file_locks[slot].used = true;
+	rdp->file_locks[slot].id = lock->clipDataId;
+	rdp->file_locks[slot].offer = rdp->file_list_number != 0 ? rdp->file_offer : 0;
+	pthread_mutex_unlock(&rdp->lock);
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_unlocks(CliprdrClientContext *clip,
+                                const CLIPRDR_UNLOCK_CLIPBOARD_DATA *unlock)
+{
+	fairlead_rdp *rdp = clip->custom;
+	pthread_mutex_lock(&rdp->lock);
+	for (size_t i = 0; i < MAX_LOCKS; i++)
+		if (rdp->file_locks[i].used && rdp->file_locks[i].id == unlock->clipDataId)
+			rdp->file_locks[i].used = false;
+	pthread_mutex_unlock(&rdp->lock);
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_wants_file(CliprdrClientContext *clip,
+                                   const CLIPRDR_FILE_CONTENTS_REQUEST *request)
+{
+	fairlead_rdp *rdp = clip->custom;
+	pthread_mutex_lock(&rdp->lock);
+	// Late requests are normal. Asking when there never were files, or asking for ever more
+	// without waiting for answers, is not: that ends the connection.
+	const bool fair = rdp->file_offer != 0 && rdp->file_request_count < MAX_FILE_REQUESTS;
+	if (fair) {
+		bool current = rdp->file_entries && rdp->files_accepted;
+		if (request->haveClipDataId && (rdp->clip_flags & CB_CAN_LOCK_CLIPDATA)) {
+			bool known = false;
+			for (size_t i = 0; i < MAX_LOCKS; i++)
+				known = known || (rdp->file_locks[i].used &&
+				                  rdp->file_locks[i].id == request->clipDataId &&
+				                  rdp->file_locks[i].offer == rdp->file_offer);
+			current = current && known;
+		}
+		const size_t last = (rdp->file_request_first + rdp->file_request_count++) %
+		                    MAX_FILE_REQUESTS;
+		rdp->file_requests[last] = (file_request){
+			.stream = request->streamId,
+			.index = request->listIndex,
+			.flags = request->dwFlags,
+			.length = request->cbRequested,
+			.offer = current ? rdp->file_offer : 0,
+			.offset = (uint64_t)request->nPositionHigh << 32 | request->nPositionLow,
+		};
+		pthread_cond_broadcast(&rdp->files_changed);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	return fair ? CHANNEL_RC_OK : ERROR_INVALID_DATA;
+}
+
+// MARK: Clipboard, reading files (on a thread of its own)
+
+// Whether this offer may still be read; `lock` is held.
+static bool still_offered(const fairlead_rdp *rdp, uint32_t offer)
+{
+	return offer != 0 && offer == rdp->file_offer && rdp->file_entries && rdp->connected &&
+	       !rdp->cancelled && !rdp->files_stopped;
+}
+
+// `lock` is held, but not while read_file() runs.
+static file_answer answer_file_request(fairlead_rdp *rdp, const file_request *request)
+{
+	file_answer answer = { .ready = true, .stream = request->stream, .offer = request->offer };
+	if (!still_offered(rdp, request->offer) || request->index >= rdp->file_count ||
+	    rdp->file_entries[request->index].folder)
+		return answer;
+	const uint64_t size = rdp->file_entries[request->index].size;
+
+	if (request->flags == FILECONTENTS_SIZE) {
+		if (request->length != sizeof(size) || request->offset != 0)
+			return answer;
+		answer.data = malloc(sizeof(size));
+		if (answer.data) {
+			memcpy(answer.data, &size, sizeof(size));
+			answer.len = sizeof(size);
+			answer.good = true;
+		}
+		return answer;
+	}
+	if (request->flags != FILECONTENTS_RANGE || request->offset > size)
+		return answer;
+	const uint64_t len = MIN(size - request->offset, request->length);
+	if (len > MAX_FILE_PART)
+		return answer;
+	if (len == 0) { // the end
+		answer.good = true;
+		return answer;
+	}
+	answer.data = malloc(len);
+	answer.len = len;
+	size_t done = 0;
+	while (answer.data && done < len && still_offered(rdp, request->offer)) {
+		const uint32_t wanted = (uint32_t)MIN(len - done, MAX_READ);
+		pthread_mutex_unlock(&rdp->lock);
+		const int64_t got = rdp->callbacks.read_file(rdp->ctx, request->offer, request->index,
+		                                             request->offset + done, answer.data + done,
+		                                             wanted);
+		pthread_mutex_lock(&rdp->lock);
+		// Also when the file has become shorter: a copy that fails is better than a wrong one.
+		if (got <= 0 || got > wanted)
+			break;
+		done += (size_t)got;
+	}
+	answer.good = answer.data && done == len;
+	return answer;
+}
+
+static void forget_file_answer(file_answer *answer)
+{
+	wipe_free_bytes(answer->data, answer->len);
+	*answer = (file_answer){ 0 };
+}
+
+static void *file_thread(void *argument)
+{
+	fairlead_rdp *rdp = argument;
+	pthread_setname_np("Fairlead RDP files");
+	pthread_mutex_lock(&rdp->lock);
+	while (!rdp->files_stopped) {
+		// One answer at a time, so that no more than a few parts are ever in memory.
+		if (rdp->file_request_count == 0 || rdp->file_answer.ready) {
+			pthread_cond_wait(&rdp->files_changed, &rdp->lock);
+			continue;
+		}
+		const file_request request = rdp->file_requests[rdp->file_request_first];
+		rdp->file_request_first = (rdp->file_request_first + 1) % MAX_FILE_REQUESTS;
+		rdp->file_request_count--;
+		const file_answer answer = answer_file_request(rdp, &request);
+		rdp->file_answer = answer;
+		SetEvent(rdp->wake);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	return NULL;
+}
+
+// For good: withdraws the files and waits until read_file() has returned.
+static void stop_files(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	drop_files(rdp, false);
+	rdp->files_stopped = true;
+	const bool runs = rdp->file_thread_runs;
+	rdp->file_thread_runs = false;
+	pthread_cond_broadcast(&rdp->files_changed);
+	pthread_mutex_unlock(&rdp->lock);
+	if (runs)
+		pthread_join(rdp->file_thread, NULL);
+	forget_file_answer(&rdp->file_answer);
 }
 
 // MARK: Clipboard, our side (on the connection's thread)
@@ -1048,17 +1359,95 @@ static void send_clipboard_offer(fairlead_rdp *rdp)
 {
 	pthread_mutex_lock(&rdp->lock);
 	const bool offer = rdp->clip && rdp->clip_ready && rdp->clip_offer;
-	const bool has_text = rdp->clip_local != NULL;
-	if (offer)
+	const bool has_text = rdp->clip_local != NULL, has_files = rdp->file_entries != NULL;
+	if (offer) {
 		rdp->clip_offer = false;
+		rdp->lists_sent++;
+		if (has_files)
+			rdp->file_list_number = rdp->lists_sent;
+	}
 	pthread_mutex_unlock(&rdp->lock);
 	if (!offer)
 		return;
-	CLIPRDR_FORMAT format = { .formatId = CF_UNICODETEXT };
+	CLIPRDR_FORMAT text = { .formatId = CF_UNICODETEXT };
+	CLIPRDR_FORMAT files[] = { { FORMAT_FILE_LIST, "FileGroupDescriptorW" },
+		                       { FORMAT_FILE_CONTENTS, "FileContents" } };
 	const CLIPRDR_FORMAT_LIST list = { .common.msgType = CB_FORMAT_LIST,
-		                               .numFormats = has_text ? 1 : 0,
-		                               .formats = &format };
+		                               .numFormats = has_files ? 2 : has_text ? 1 : 0,
+		                               .formats = has_files ? files : &text };
 	(void)rdp->clip->ClientFormatList(rdp->clip, &list);
+}
+
+static void send_data_answer(fairlead_rdp *rdp, uint32_t format)
+{
+	uint8_t *copy = NULL;
+	size_t len = 0;
+	pthread_mutex_lock(&rdp->lock);
+	const bool files = format == FORMAT_FILE_LIST && rdp->file_list_number != 0;
+	const uint8_t *data = files                      ? rdp->file_list
+	                      : format == CF_UNICODETEXT ? rdp->clip_local
+	                                                 : NULL;
+	if (data) {
+		len = files ? rdp->file_list_len : rdp->clip_local_len;
+		copy = malloc(len);
+		if (copy)
+			memcpy(copy, data, len);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	const CLIPRDR_FORMAT_DATA_RESPONSE response = {
+		.common.msgType = CB_FORMAT_DATA_RESPONSE,
+		.common.msgFlags = copy ? CB_RESPONSE_OK : CB_RESPONSE_FAIL,
+		.common.dataLen = copy ? (UINT32)len : 0,
+		.requestedFormatData = copy,
+	};
+	(void)rdp->clip->ClientFormatDataResponse(rdp->clip, &response);
+	wipe_free_bytes(copy, len);
+}
+
+// Sends the next answer the server waits for, unless FreeRDP still has something to send.
+// Then its event wakes run_session again.
+static void send_clipboard_answer(fairlead_rdp *rdp, rdpContext *context)
+{
+	const HANDLE unsent = freerdp_channels_get_event_handle(context->instance);
+	if (!rdp->clip || WaitForSingleObject(unsent, 0) == WAIT_OBJECT_0)
+		return;
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->data_request_count > 0) {
+		const uint32_t format = rdp->data_requests[0];
+		rdp->data_request_count--;
+		memmove(rdp->data_requests, rdp->data_requests + 1,
+		        rdp->data_request_count * sizeof(rdp->data_requests[0]));
+		pthread_mutex_unlock(&rdp->lock);
+		send_data_answer(rdp, format);
+		return;
+	}
+	file_answer answer = rdp->file_answer;
+	rdp->file_answer = (file_answer){ 0 };
+	const bool good = answer.good && still_offered(rdp, answer.offer);
+	pthread_cond_broadcast(&rdp->files_changed);
+	pthread_mutex_unlock(&rdp->lock);
+	if (answer.ready) {
+		const CLIPRDR_FILE_CONTENTS_RESPONSE response = {
+			.common.msgType = CB_FILECONTENTS_RESPONSE,
+			.common.msgFlags = good ? CB_RESPONSE_OK : CB_RESPONSE_FAIL,
+			.streamId = answer.stream,
+			.cbRequested = good ? (UINT32)answer.len : 0,
+			.requestedData = answer.data,
+		};
+		(void)rdp->clip->ClientFileContentsResponse(rdp->clip, &response);
+	}
+	forget_file_answer(&answer);
+}
+
+static void report_files_offered(fairlead_rdp *rdp)
+{
+	pthread_mutex_lock(&rdp->lock);
+	const bool answered = rdp->files_answer, good = rdp->files_answer_good;
+	const uint32_t offer = rdp->files_answer_offer;
+	rdp->files_answer = false;
+	pthread_mutex_unlock(&rdp->lock);
+	if (answered && rdp->callbacks.files_offered)
+		rdp->callbacks.files_offered(rdp->ctx, offer, good);
 }
 
 static void deliver_clipboard(fairlead_rdp *rdp)
@@ -1126,12 +1515,246 @@ bool fairlead_rdp_set_clipboard(fairlead_rdp *rdp, const uint16_t *utf16, size_t
 		rdp->clip_local_len = windows ? len : 0;
 		rdp->clip_remote_seen = false;
 		rdp->clip_offer = true;
+		drop_files(rdp, false);
 		windows = NULL;
 		SetEvent(rdp->wake);
 	}
 	pthread_mutex_unlock(&rdp->lock);
 	wipe_free_bytes(windows, windows ? len : 0);
 	return taken;
+}
+
+// MARK: Clipboard, offering files
+
+// Converts UTF-8 to at most `max` units of UTF-16. Returns 0 if it is too long or not valid.
+static size_t utf16_name(const char *name, uint16_t *to, size_t max)
+{
+	size_t units = 0;
+	const uint8_t *in = (const uint8_t *)name;
+	while (*in) {
+		const uint8_t first = *in++;
+		const int more = first < 0x80 ? 0 : first >> 5 == 6 ? 1 : first >> 4 == 14 ? 2
+		                                                      : first >> 3 == 30 ? 3
+		                                                                        : -1;
+		if (more < 0)
+			return 0;
+		uint32_t code = more == 0 ? first : first & (0x3Fu >> more);
+		for (int i = 0; i < more; i++) {
+			if (*in >> 6 != 2) // also at the end
+				return 0;
+			code = code << 6 | (*in++ & 0x3F);
+		}
+		static const uint32_t least[] = { 0, 0x80, 0x800, 0x10000 };
+		if (code < least[more] || code > 0x10FFFF || code >> 11 == 0x1B)
+			return 0;
+		if (units + (code > 0xFFFF ? 2 : 1) > max)
+			return 0;
+		if (code > 0xFFFF) {
+			to[units++] = (uint16_t)(0xD7C0 + (code >> 10));
+			to[units++] = (uint16_t)(0xDC00 + (code & 0x3FF));
+		} else {
+			to[units++] = (uint16_t)code;
+		}
+	}
+	return units;
+}
+
+// Windows opens a device for these names, whatever follows a dot.
+static bool names_device(const uint16_t *part, size_t len)
+{
+	size_t end = 0;
+	while (end < len && part[end] != '.')
+		end++;
+	while (end > 0 && part[end - 1] == ' ')
+		end--;
+	char base[8] = { 0 };
+	if (end < 3 || end >= sizeof(base))
+		return false;
+	for (size_t i = 0; i < end; i++) {
+		const uint16_t unit = part[i];
+		base[i] = unit >= 'a' && unit <= 'z' ? (char)(unit - 32)
+		          : unit == 0xB9             ? '1' // superscript digits count as digits
+		          : unit == 0xB2             ? '2'
+		          : unit == 0xB3             ? '3'
+		          : unit < 0x80              ? (char)unit
+		                                     : '?';
+	}
+	static const char *const devices[] = { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+	for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
+		if (strcmp(base, devices[i]) == 0)
+			return true;
+	return end == 4 && base[3] >= '1' && base[3] <= '9' &&
+	       (strncmp(base, "COM", 3) == 0 || strncmp(base, "LPT", 3) == 0);
+}
+
+static bool part_is_allowed(const uint16_t *part, size_t len)
+{
+	if (len == 0 || len > 255 || part[len - 1] == '.' || part[len - 1] == ' ')
+		return false; // covers "." and ".." too
+	for (size_t i = 0; i < len; i++)
+		if (part[i] < 0x20 || (part[i] < 0x80 && strchr("<>:\"/\\|?*", part[i])))
+			return false;
+	return !names_device(part, len);
+}
+
+// Turns / into \ and refuses what must not or cannot be a relative path on Windows.
+static bool windows_path(uint16_t *name, size_t len)
+{
+	size_t start = 0;
+	for (size_t i = 0; i <= len; i++) {
+		if (i < len && name[i] != '/')
+			continue;
+		if (!part_is_allowed(name + start, i - start))
+			return false;
+		if (i < len)
+			name[i] = '\\';
+		start = i + 1;
+	}
+	return true;
+}
+
+static locale_t unicode_locale;
+
+static void make_unicode_locale(void)
+{
+	unicode_locale = newlocale(LC_CTYPE_MASK, "UTF-8", NULL);
+}
+
+// One unit at a time, as Windows compares file names.
+static uint16_t upper_case(uint16_t unit)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, make_unicode_locale);
+	const wint_t upper = unicode_locale ? towupper_l(unit, unicode_locale) : towupper(unit);
+	return upper <= 0xFFFF ? (uint16_t)upper : unit;
+}
+
+typedef struct {
+	uint16_t name[MAX_FILE_NAME]; // in upper case, because Windows does not tell them apart
+	size_t len, index;
+	bool folder;
+} sorted_name;
+
+static int compare_names(const void *a, const void *b)
+{
+	const sorted_name *x = a, *y = b;
+	const int order = memcmp(x->name, y->name, MIN(x->len, y->len) * 2);
+	return order != 0 ? order : (x->len > y->len) - (x->len < y->len);
+}
+
+// No name twice, and every folder in a name is on the list, before what is in it.
+static bool names_fit_together(sorted_name *names, size_t count)
+{
+	qsort(names, count, sizeof(*names), compare_names);
+	for (size_t i = 0; i < count; i++) {
+		if (i > 0 && compare_names(&names[i - 1], &names[i]) == 0)
+			return false;
+		sorted_name parent = names[i];
+		while (parent.len > 0 && parent.name[parent.len - 1] != '\\')
+			parent.len--;
+		if (parent.len == 0)
+			continue;
+		parent.len--;
+		const sorted_name *found = bsearch(&parent, names, count, sizeof(*names), compare_names);
+		if (!found || !found->folder || found->index > names[i].index)
+			return false;
+	}
+	return true;
+}
+
+// The list as MS-RDPECLIP 2.2.5.2.3 wants it: the number of files, then a FILEDESCRIPTORW each.
+static bool describe_files(const fairlead_rdp_file *files, size_t count, uint8_t *list,
+                           file_entry *entries, sorted_name *names)
+{
+	_Static_assert(sizeof(FILEDESCRIPTORW) == 592, "as on the wire");
+	const uint32_t number = (uint32_t)count;
+	memcpy(list, &number, 4);
+	for (size_t i = 0; i < count; i++) {
+		FILEDESCRIPTORW file = { .dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME |
+			                                FD_PROGRESSUI };
+		uint16_t name[MAX_FILE_NAME + 1] = { 0 };
+		const size_t len = files[i].name ? utf16_name(files[i].name, name, MAX_FILE_NAME) : 0;
+		const uint64_t size = files[i].folder ? 0 : files[i].size;
+		if (len == 0 || !windows_path(name, len) || size > INT64_MAX)
+			return false;
+		memcpy(file.cFileName, name, sizeof(name));
+		file.dwFileAttributes = files[i].folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+		file.nFileSizeHigh = (DWORD)(size >> 32);
+		file.nFileSizeLow = (DWORD)size;
+		// Tenths of microseconds since 1601, up to the year 9999
+		const int64_t from_1601 = 11644473600, last = 253402300799;
+		const uint64_t time =
+		    (uint64_t)(MAX(MIN(files[i].modified, last), -from_1601) + from_1601) * 10000000;
+		file.ftLastWriteTime.dwHighDateTime = (DWORD)(time >> 32);
+		file.ftLastWriteTime.dwLowDateTime = (DWORD)time;
+		memcpy(list + 4 + i * sizeof(file), &file, sizeof(file));
+
+		entries[i] = (file_entry){ .size = size, .folder = files[i].folder };
+		names[i] = (sorted_name){ .len = len, .index = i, .folder = files[i].folder };
+		for (size_t j = 0; j < len; j++)
+			names[i].name[j] = upper_case(name[j]);
+	}
+	return names_fit_together(names, count);
+}
+
+uint32_t fairlead_rdp_offer_files(fairlead_rdp *rdp, const fairlead_rdp_file *files, size_t count)
+{
+	if (!rdp || !files || count == 0 || count > FAIRLEAD_RDP_MAX_FILES ||
+	    !rdp->options.share_clipboard)
+		return 0;
+	const size_t list_len = 4 + count * sizeof(FILEDESCRIPTORW);
+	uint8_t *list = malloc(list_len);
+	file_entry *entries = calloc(count, sizeof(*entries));
+	sorted_name *names = calloc(count, sizeof(*names));
+	bool good = list && entries && names && describe_files(files, count, list, entries, names);
+	wipe_free_bytes(names, count * sizeof(*names));
+	bool huge = false;
+	for (size_t i = 0; good && i < count; i++)
+		huge = huge || entries[i].size > UINT32_MAX;
+
+	uint32_t offer = 0;
+	pthread_mutex_lock(&rdp->lock);
+	good = good && rdp->connected && !rdp->cancelled && !rdp->files_stopped && rdp->clip_ready &&
+	       rdp->clip_takes_files &&
+	       (!huge || (rdp->clip_flags & CB_HUGE_FILE_SUPPORT_ENABLED));
+	if (good && !rdp->file_thread_runs)
+		good = rdp->file_thread_runs =
+		    pthread_create(&rdp->file_thread, NULL, file_thread, rdp) == 0;
+	if (good) {
+		drop_files(rdp, false);
+		wipe_free_bytes(rdp->clip_local, rdp->clip_local_len);
+		rdp->clip_local = NULL;
+		rdp->clip_local_len = 0;
+		rdp->clip_remote_seen = false;
+		rdp->file_entries = entries;
+		rdp->file_count = count;
+		rdp->file_list = list;
+		rdp->file_list_len = list_len;
+		if (++rdp->file_offer == 0)
+			rdp->file_offer = 1;
+		offer = rdp->file_offer;
+		rdp->clip_offer = true;
+		entries = NULL;
+		list = NULL;
+		SetEvent(rdp->wake);
+	}
+	pthread_mutex_unlock(&rdp->lock);
+	free(entries);
+	wipe_free_bytes(list, list_len);
+	return offer;
+}
+
+void fairlead_rdp_withdraw_files(fairlead_rdp *rdp)
+{
+	if (!rdp)
+		return;
+	pthread_mutex_lock(&rdp->lock);
+	if (rdp->file_entries) {
+		rdp->clip_offer = true; // an empty list
+		SetEvent(rdp->wake);
+	}
+	drop_files(rdp, false);
+	pthread_mutex_unlock(&rdp->lock);
 }
 
 // MARK: FreeRDP life cycle
@@ -1205,6 +1828,13 @@ static void channel_connected(void *context, const ChannelConnectedEventArgs *ev
 		rdp->clip->ServerFormatList = clip_server_formats;
 		rdp->clip->ServerFormatDataRequest = clip_server_wants_data;
 		rdp->clip->ServerFormatDataResponse = clip_server_data;
+		rdp->clip->ServerCapabilities = clip_server_capabilities;
+		rdp->clip->ServerFormatListResponse = clip_server_answers_list;
+		rdp->clip->ServerLockClipboardData = clip_server_locks;
+		rdp->clip->ServerUnlockClipboardData = clip_server_unlocks;
+		rdp->clip->ServerFileContentsRequest = clip_server_wants_file;
+		rdp->clip_accept_list = rdp->clip->ClientFormatListResponse;
+		rdp->clip->ClientFormatListResponse = clip_accept_list;
 	} else {
 		freerdp_client_OnChannelConnectedEventHandler(context, event);
 		if (strcmp(event->name, RDPGFX_DVC_CHANNEL_NAME) == 0 &&
@@ -1643,9 +2273,11 @@ static void run_session(fairlead_rdp *rdp, rdpContext *context)
 			if (!send_queued(rdp, context->input))
 				break;
 			send_clipboard_offer(rdp);
+			send_clipboard_answer(rdp, context);
 		}
 		timeout = send_size(rdp, context);
 		deliver_clipboard(rdp);
+		report_files_offered(rdp);
 	}
 }
 
@@ -1670,6 +2302,7 @@ static void destroy(fairlead_rdp *rdp)
 	region16_uninit(&rdp->painted);
 	free(rdp->graphics);
 	pthread_cond_destroy(&rdp->changed);
+	pthread_cond_destroy(&rdp->files_changed);
 	pthread_mutex_destroy(&rdp->lock);
 	memset_s(rdp, sizeof(*rdp), 0, sizeof(*rdp)); // the last keys
 	free(rdp);
@@ -1725,6 +2358,7 @@ static void *connection_thread(void *argument)
 
 		pthread_mutex_lock(&rdp->lock);
 		rdp->connected = false; // no more input
+		drop_files(rdp, false);
 		pthread_mutex_unlock(&rdp->lock);
 		if (connected)
 			freerdp_disconnect(context->instance); // a failed connect has done this itself
@@ -1733,6 +2367,7 @@ static void *connection_thread(void *argument)
 		rdp->context = NULL;
 		pthread_mutex_unlock(&rdp->lock);
 		freerdp_client_context_free(context);
+		stop_files(rdp);
 		forget_clipboard(rdp); // after FreeRDP's clipboard thread has ended
 	}
 	wipe_free(&rdp->password, rdp->password_len);
@@ -1823,6 +2458,7 @@ fairlead_rdp *fairlead_rdp_create(const fairlead_rdp_options *options,
 	}
 	pthread_mutex_init(&rdp->lock, NULL);
 	pthread_cond_init(&rdp->changed, NULL);
+	pthread_cond_init(&rdp->files_changed, NULL);
 	region16_init(&rdp->painted);
 	rdp->callbacks = *callbacks;
 	rdp->ctx = ctx;
@@ -1936,6 +2572,7 @@ void fairlead_rdp_disconnect(fairlead_rdp *rdp)
 		return;
 	pthread_mutex_lock(&rdp->lock);
 	rdp->cancelled = true;
+	drop_files(rdp, false);
 	pthread_cond_signal(&rdp->changed);
 	pthread_mutex_unlock(&rdp->lock);
 }
@@ -1954,6 +2591,7 @@ void fairlead_rdp_free(fairlead_rdp *rdp)
 	}
 	fairlead_rdp_disconnect(rdp);
 	if (inside_callback) {
+		stop_files(rdp); // it uses the callbacks
 		memset(&rdp->callbacks, 0, sizeof(rdp->callbacks));
 		rdp->free_on_exit = true;
 		pthread_detach(pthread_self());
