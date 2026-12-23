@@ -189,15 +189,11 @@ final class AppModel {
         let id = item.id, isSaved = library[id] != nil
         // `effective` leaves out imported settings that nobody has reviewed yet.
         let settings = isSaved ? try library.effective(for: id) : item.own
-        if let tunnel = settings[.tunnel], !tunnel.isEmpty {
-            // Never connect directly instead: that could be another machine entirely.
-            throw ConnectionProblem(message: tunnel == Field.missingTunnel
-                ? "\(item.name) should connect through another connection, which was deleted. Choose a new one under Edit, Session."
-                : "\(item.name) is set to connect through another connection. Fairlead can't do that yet.")
-        }
+        let route = try library.route(through: settings[.tunnel], for: item.name)
+        let tunnel = route.isEmpty ? nil : SSHTunnel(through: route, to: item.host, port: item.port, keys: try hostKeys.get(), helper: SSHSession.helper)
         return SSHSession(
             id: id, name: item.name, target: SSHTarget(host: item.host, port: item.port, user: settings[.username] ?? ""), keys: try hostKeys.get(),
-            options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "",
+            options: try sshOptionArguments(text: settings[.sshOptions] ?? ""), openingCommand: settings[.openingCommand] ?? "", tunnel: tunnel,
             savedPassword: { [library] in isSaved && Self.isUnchanged(item, in: library) ? try library.savedPassword(for: id) : nil },
             savePassword: isSaved ? { [library] password in
                 if let now = library[id], Self.isUnchanged(item, in: library) { try library.save(now, password: .set(password)) }

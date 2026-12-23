@@ -7,21 +7,21 @@ public struct ProbeError: Error, Equatable {
 /// Finds out which host key a server shows, without signing in.
 ///
 /// It uses ssh itself, so it takes the same route as the real connection,
-/// including any proxy in the user's ssh settings.
+/// including any proxy in the user's ssh settings or a tunnel.
 public enum HostKeyProbe {
-    public static func run(_ target: SSHTarget, trusted: HostKey? = nil) async throws -> HostKey {
-        try await Task.detached { try look(target, trusted) }.value
+    public static func run(_ target: SSHTarget, trusted: HostKey? = nil, through socket: String? = nil) async throws -> HostKey {
+        try await Task.detached { try look(target, trusted, socket) }.value
     }
 
-    private static func look(_ target: SSHTarget, _ trusted: HostKey?) throws -> HostKey {
+    private static func look(_ target: SSHTarget, _ trusted: HostKey?, _ socket: String?) throws -> HostKey {
         let folder = try PrivateFolder()
         defer { folder.remove() }
         let file = try folder.write("", to: "seen"), log = try folder.write("", to: "log")
 
         let process = Process()
         process.executableURL = URL(filePath: SSHCommand.program)
-        process.arguments = SSHCommand.probe(target, prefer: trusted, knownHosts: file)
-        process.environment = SSHCommand.environment(askpass: nil)
+        process.arguments = SSHCommand.probe(target, prefer: trusted, knownHosts: file, tunneled: socket != nil)
+        process.environment = SSHCommand.environment(askpass: nil, through: socket)
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = try FileHandle(forWritingTo: URL(filePath: log))
