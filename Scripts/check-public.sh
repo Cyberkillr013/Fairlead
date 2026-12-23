@@ -57,7 +57,7 @@ def report(what, path, text, place):
 def scan(data, path, place):
     if len(data) > LIMIT:
         report("over 5 MB", path, f"{len(data)} bytes", place)
-    for name, rule in RULES[-4:-3]:    # private keys go over several lines
+    for name, rule in (r for r in RULES if r[0] == "private key"):    # goes over several lines
         if rule.search(data):
             report(name, path, "", place)
     for number, line in enumerate(data.split(b"\n"), 1):

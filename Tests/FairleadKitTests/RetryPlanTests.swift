@@ -28,4 +28,21 @@ import FairleadKit
     }
 
     @Test func offMeansOff() { #expect(RetryPlan(reason: "x", seconds: 0) == nil) }
+
+    @Test func aServerThatHangsUpAfterThePasswordIsNotAskedForEver() throws {
+        var plan = try #require(RetryPlan(reason: "x", seconds: 60, now: start))
+        let first = plan.stopsAfterPassword(), second = plan.stopsAfterPassword()
+        #expect(!first, "once can be the network")
+        #expect(second)
+    }
+
+    @Test func droppingAgainAtOnceDoesNotStartANewMinute() throws {
+        var plan = try #require(RetryPlan(reason: "x", seconds: 60, now: start))
+        _ = plan.next(at: start)
+        #expect(plan.continued(reason: "y", at: start) == nil, "it never came back")
+        plan.isBack(at: start + 10)
+        let again = try #require(plan.continued(reason: "y", at: start + 15))
+        #expect(again.reason == "y" && again.deadline == plan.deadline && again.attempts == 1)
+        #expect(plan.continued(reason: "y", at: start + 41) == nil, "it had lasted, so it gets a new minute")
+    }
 }

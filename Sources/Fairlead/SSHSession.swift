@@ -61,6 +61,10 @@ final class SSHSession: Identifiable {
     /// The password that worked, only while the tab is open, so that a dropped session can come back.
     private var workingPassword: String?
     private var typedPassword: String?
+    /// The server got a password in this try and hasn't let us in yet.
+    private var sentPassword = false
+    /// The plan that brought the session back last, in case it drops again at once.
+    private var lastPlan: RetryPlan?
     private let reconnectSeconds: Int
     private var retry: Task<Void, Never>?
     private var giveUpTask: Task<Void, Never>?
@@ -82,7 +86,7 @@ final class SSHSession: Identifiable {
     func start() {
         stop()
         lastPicture = nil
-        workingPassword = nil
+        lastPlan = nil
         begin()
     }
 
@@ -92,8 +96,9 @@ final class SSHSession: Identifiable {
         usedSavedPassword = false
         passwordToSave = nil
         wasConnected = false
+        sentPassword = false
         if plan == nil { trustedOnce = false }
-        if let tunnel { tunnel.open() } else { signIn() }
+        if let tunnel { tunnel.open(again: plan != nil) } else { signIn() }
     }
 
     /// The servers on the way go through the same steps as the last one.
@@ -106,9 +111,14 @@ final class SSHSession: Identifiable {
         switch tunnel.state {
         case .closed: break
         case .opening: (server, phase) = (hop, .connecting)
-        case .unknownKey(let key): (server, phase) = (hop, .unknownKey(key))
-        case .changedKey(let trusted, let presented): (server, phase) = (hop, .changedKey(trusted: trusted, presented: presented))
+        case .unknownKey(let key):
+            stopTrying() // the user decides now, however long that takes
+            (server, phase) = (hop, .unknownKey(key))
+        case .changedKey(let trusted, let presented):
+            stopTrying()
+            (server, phase) = (hop, .changedKey(trusted: trusted, presented: presented))
         case .question(let asked, let canSave):
+            stopTrying()
             server = hop
             question = Question(question: asked, canSave: canSave) { text, save in
                 if let text { tunnel.reply(text, save: save) } else { tunnel.close() }
@@ -205,17 +215,20 @@ final class SSHSession: Identifiable {
         passwordToSave = nil // asked again, so the last one was wrong
         if asked.isAccountPassword, !usedSavedPassword {
             usedSavedPassword = true // once only, or a stale password could lock the account
-            if let known = workingPassword ?? (try? savedPassword()) { return known }
+            if let known = workingPassword ?? (try? savedPassword()) {
+                sentPassword = true
+                return known
+            }
         }
         // Someone has to type now, so don't give up while they do.
         workingPassword = nil
-        endRetry()
-        plan = nil
+        stopTrying()
         question?.answer(nil, false)
         return await withCheckedContinuation { reply in
             question = Question(question: asked, canSave: asked.isAccountPassword && savePassword != nil) { [weak self] text, save in
                 if save { self?.passwordToSave = text }
                 self?.typedPassword = asked.isAccountPassword ? text : nil
+                if asked.isAccountPassword, text != nil { self?.sentPassword = true }
                 reply.resume(returning: text)
             }
         }
@@ -236,9 +249,11 @@ final class SSHSession: Identifiable {
     private func signedIn() {
         wasConnected = true
         phase = .connected
-        plan = nil
+        sentPassword = false
+        lastPlan = plan
+        lastPlan?.isBack()
+        stopTrying()
         lastPicture = nil
-        endRetry()
         workingPassword = typedPassword ?? workingPassword
         typedPassword = nil
         if let password = passwordToSave { try? savePassword?(password) }
@@ -265,6 +280,7 @@ final class SSHSession: Identifiable {
                 if code == 255 { try? await Task.sleep(for: .seconds(1)) }
                 if current == attempt { closeTunnel() }
             }
+            forgetPasswords()
             phase = .ended(title: "Session ended", detail: "")
             return
         }
@@ -280,8 +296,8 @@ final class SSHSession: Identifiable {
                 if plan != nil { lost("") }
                 return
             }
-            endRetry()
-            plan = nil
+            stopTrying()
+            forgetPasswords()
             phase = .changedKey(trusted: trusted, presented: presented)
         }
     }
@@ -300,9 +316,19 @@ final class SSHSession: Identifiable {
 
     /// The session dropped, or a try to bring it back failed.
     private func lost(_ reason: String) {
-        if plan == nil {
+        if let current = plan {
+            if sentPassword || tunnel?.sentPassword == true {
+                var counted = current
+                if counted.stopsAfterPassword() {
+                    stop()
+                    phase = .ended(title: "Disconnected", detail: RetryPlan.passwordAdvice)
+                    return
+                }
+                plan = counted
+            }
+        } else {
             lastPicture = terminal.snapshot()
-            guard let new = RetryPlan(reason: reason, seconds: reconnectSeconds) else {
+            guard let new = lastPlan?.continued(reason: reason) ?? RetryPlan(reason: reason, seconds: reconnectSeconds), !new.isOver() else {
                 stop()
                 phase = .ended(title: "Disconnected", detail: reason)
                 return
@@ -344,12 +370,12 @@ final class SSHSession: Identifiable {
 
     private func endWait() { retry?.cancel(); retry = nil }
     private func endRetry() { endWait(); giveUpTask?.cancel(); giveUpTask = nil }
+    private func stopTrying() { endRetry(); plan = nil }
+    private func forgetPasswords() { workingPassword = nil; typedPassword = nil }
 
     func stop() {
-        endRetry()
-        plan = nil
-        workingPassword = nil
-        typedPassword = nil
+        stopTrying()
+        forgetPasswords()
         attempt += 1
         terminal.stop()
         cleanUp()

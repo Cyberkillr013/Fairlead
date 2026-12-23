@@ -122,6 +122,10 @@ public final class SSHTunnel {
     @ObservationIgnored private(set) var links: [Link] = []
     @ObservationIgnored private var answer: CheckedContinuation<String?, Never>?
     @ObservationIgnored private var usedSavedPassword = false
+    /// `hop` got a password and hasn't let us in yet, or ended without doing so.
+    @ObservationIgnored public private(set) var sentPassword = false
+    /// Keys trusted for now, by hop.
+    @ObservationIgnored private var keysForNow: [Int: HostKey] = [:]
     @ObservationIgnored private var passwordToSave: String?
     /// Goes up with every start and stop, so late answers from an earlier try are ignored.
     @ObservationIgnored private var attempt = 0
@@ -137,9 +141,12 @@ public final class SSHTunnel {
 
     // MARK: Opening
 
-    public func open() {
+    /// - Parameter again: for the same session after it dropped. Keys that were only trusted
+    ///   for now still count, and any other key is a changed one.
+    public func open(again: Bool = false) {
         tearDown()
-        trustedOnce = false
+        if !again { keysForNow = [:] }
+        trustedOnce = !keysForNow.isEmpty
         enter(0)
     }
 
@@ -153,8 +160,9 @@ public final class SSHTunnel {
         index = next
         usedSavedPassword = false
         passwordToSave = nil
+        sentPassword = false
         state = .opening
-        if let trusted = keys.lookup(host: hop.target.host, port: hop.target.port) { return launch(pinnedTo: trusted) }
+        if let trusted = keys.lookup(host: hop.target.host, port: hop.target.port) ?? keysForNow[next] { return launch(pinnedTo: trusted) }
         let current = attempt, target = hop.target, socket = entrance
         Task {
             do {
@@ -180,7 +188,10 @@ public final class SSHTunnel {
             return finish(.changedKey(trusted: trusted, presented: presented))
         }
         do {
-            if remember { try keys.trust(host: hop.target.host, port: hop.target.port, key: presented) } else { trustedOnce = true }
+            if remember { try keys.trust(host: hop.target.host, port: hop.target.port, key: presented) } else {
+                trustedOnce = true
+                keysForNow[index] = presented
+            }
         } catch { return fail(userMessage(error)) }
         launch(pinnedTo: presented)
     }
@@ -248,7 +259,10 @@ public final class SSHTunnel {
             passwordToSave = nil // asked again, so the last one was wrong
             if asked.isAccountPassword, !usedSavedPassword {
                 usedSavedPassword = true // once only, or a stale password could lock the account
-                if let saved = try? hop.savedPassword() { return saved }
+                if let saved = try? hop.savedPassword() {
+                    sentPassword = true
+                    return saved
+                }
             }
             answer?.resume(returning: nil)
             return await withCheckedContinuation {
@@ -259,7 +273,8 @@ public final class SSHTunnel {
     }
 
     public func reply(_ text: String, save: Bool) {
-        guard case .question(_, let canSave) = state, let answer else { return }
+        guard case .question(let asked, let canSave) = state, let answer else { return }
+        if asked.isAccountPassword { sentPassword = true }
         self.answer = nil
         if save, canSave { passwordToSave = text }
         state = .opening
@@ -269,6 +284,7 @@ public final class SSHTunnel {
     private func signedIn() {
         if let password = passwordToSave { try? hop.savePassword?(password) }
         passwordToSave = nil
+        sentPassword = false
         if index == hops.count - 1 { state = .open(links[index].exit) } else { enter(index + 1) }
     }
 
