@@ -5,7 +5,7 @@
 # The build happens outside the repository, because both build systems have trouble with
 # spaces in paths. Set FAIRLEAD_RDP_BUILD_DIR to choose where (no spaces). Old build
 # folders are never deleted by this script; the default is in the per-user temp folder,
-# which macOS cleans up by itself.
+# which macOS cleans up by itself. FAIRLEAD_RDP_JOBS limits the number of parallel jobs.
 #
 # To update: change the version AND the hash. Take the hash from the publisher's own
 # .sha256 file (release page) and compare it with the second origin given below.
@@ -56,7 +56,7 @@ esac
 mkdir -p "$build/downloads"
 work="$(mktemp -d "$build/$key.XXXXXX")"
 
-jobs=$(( $(sysctl -n hw.ncpu) - 2 ))
+jobs="${FAIRLEAD_RDP_JOBS:-$(( $(sysctl -n hw.ncpu) - 2 ))}"
 [ "$jobs" -ge 1 ] || jobs=1
 
 # Nothing from the caller's environment may change the result.
@@ -91,6 +91,8 @@ tar -xzf "$build/downloads/freerdp-$FREERDP_VERSION.tar.gz" -C "$work/src-freerd
 #   read as "not set". FreeRDP needs HOME to start; the wrapper then replaces that path.
 # - Nothing is loaded from disk, except Apple's smart card framework.
 # - No shell commands.
+# - In FreeRDP, small memory blocks are wiped when freed: it clears only some of its
+#   copies of the password. (rdp_session_tests.c counts what is left.)
 cat > "$work/fairlead_confine.h" <<'HEADER'
 #ifndef FAIRLEAD_CONFINE_H
 #define FAIRLEAD_CONFINE_H
@@ -101,7 +103,7 @@ cat > "$work/fairlead_confine.h" <<'HEADER'
 #include <string.h>
 static inline __attribute__((unused)) char *fairlead_getenv(const char *name)
 {
-#ifdef FAIRLEAD_ALLOW_HOME
+#ifdef FAIRLEAD_FREERDP
 	if (name && (strcmp(name, "HOME") == 0 || strcmp(name, "TMPDIR") == 0))
 		return (getenv)(name);
 #endif
@@ -119,6 +121,21 @@ static inline __attribute__((unused)) FILE *fairlead_popen(const char *command, 
 	(void)mode;
 	return NULL;
 }
+#ifdef FAIRLEAD_FREERDP
+#include <malloc/malloc.h>
+/* Not inlined: malloc_size is often larger than what the caller asked for, and the
+   compiler must not compare the two. */
+static __attribute__((unused, noinline)) void fairlead_free(void *block)
+{
+	const size_t size = block ? malloc_size(block) : 0;
+	if (size > 0 && size <= 65536) {
+		memset(block, 0, size);
+		__asm__ volatile("" : : "r"(block) : "memory"); /* keep the memset */
+	}
+	free(block);
+}
+#define free fairlead_free /* also where it is passed as a function pointer */
+#endif
 #define getenv(name) fairlead_getenv(name)
 #define dlopen(path, mode) fairlead_dlopen(path, mode)
 #define popen(command, mode) fairlead_popen(command, mode)
@@ -154,6 +171,8 @@ run openssl-build make -j"$jobs" build_libs
 run openssl-install make install_dev
 
 echo "Building FreeRDP $FREERDP_VERSION"
+# WITH_UNICODE_BUILTIN: otherwise text, also the password, is converted through NSString,
+# which leaves copies in memory.
 channels=(
 	-DCHANNEL_DRDYNVC=ON -DCHANNEL_DRDYNVC_CLIENT=ON   # carries the dynamic channels below
 	-DCHANNEL_DISP=ON -DCHANNEL_DISP_CLIENT=ON         # dynamic resolution
@@ -174,9 +193,9 @@ run freerdp-configure "$cmake" -G "Unix Makefiles" -S "$work/src-freerdp" -B "$w
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
 	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-	-DCMAKE_C_FLAGS="$common -DFAIRLEAD_ALLOW_HOME" \
-	-DCMAKE_CXX_FLAGS="$common -DFAIRLEAD_ALLOW_HOME" \
-	-DCMAKE_OBJC_FLAGS="$common -DFAIRLEAD_ALLOW_HOME" \
+	-DCMAKE_C_FLAGS="$common -DFAIRLEAD_FREERDP" \
+	-DCMAKE_CXX_FLAGS="$common -DFAIRLEAD_FREERDP" \
+	-DCMAKE_OBJC_FLAGS="$common -DFAIRLEAD_FREERDP" \
 	-DCMAKE_INSTALL_PREFIX="$work/stage" -DCMAKE_INSTALL_LIBDIR=lib \
 	-DCMAKE_INSTALL_SYSCONFDIR="$NO_CONFIG_DIR" \
 	-DCMAKE_FIND_FRAMEWORK=LAST -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF \
@@ -197,6 +216,7 @@ run freerdp-configure "$cmake" -G "Unix Makefiles" -S "$work/src-freerdp" -B "$w
 	-DWITH_CUPS=ON -DWITH_MACAUDIO=ON \
 	-DWITH_FREERDP_DEPRECATED=OFF -DWITH_FREERDP_DEPRECATED_COMMANDLINE=OFF \
 	-DWITHOUT_FREERDP_3x_DEPRECATED=ON -DWITH_VERBOSE_WINPR_ASSERT=ON \
+	-DWITH_UNICODE_BUILTIN=ON \
 	-DWITH_CCACHE=OFF -DWITH_CLANG_FORMAT=OFF -DCMAKE_VERBOSE_MAKEFILE=OFF
 run freerdp-build "$cmake" --build "$work/build-freerdp" --parallel "$jobs"
 run freerdp-install "$cmake" --install "$work/build-freerdp"
