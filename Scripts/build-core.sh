@@ -17,5 +17,5 @@ put() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 put build/bindings/fairlead_core.swift Generated/FairleadCore/fairlead_core.swift
 put build/bindings/fairlead_coreFFI.h Generated/FairleadCoreFFI/include/fairlead_coreFFI.h
 put build/bindings/fairlead_coreFFI.modulemap Generated/FairleadCoreFFI/include/module.modulemap
-[ -f Generated/FairleadCoreFFI/empty.c ] || : > Generated/FairleadCoreFFI/empty.c
 put "$lib" Generated/lib/libfairlead_core.a
+./Scripts/note-libraries.sh

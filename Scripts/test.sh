@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 ./Scripts/build-core.sh
 ./Scripts/build-rdp.sh
+./Scripts/note-libraries.sh
 (cd core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked) &
 core=$!
 # The SSH tests sign in to this local server.

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 ./Scripts/build-core.sh
 ./Scripts/build-rdp.sh
+./Scripts/note-libraries.sh
 swift build -c release --product Fairlead
 bin="$(swift build -c release --show-bin-path)"
 app="dist/Fairlead.app"
