@@ -110,6 +110,30 @@ private let fakePassword = "Fake-Passw0rd-42"
         #expect(f.mode(a) == PasswordMode.ask, "never claims a password that isn't there")
     }
 
+    @Test func importPutsPasswordsInTheVaultOnly() throws {
+        let f = try Fixture()
+        let plan = try ImportFile.open(path: importFixture()).unlock(password: "")
+        #expect(plan.passwordCount() == 2)
+        #expect(try f.library.importPlan(plan) == 0)
+        #expect(Set(f.vault.secrets.values) == ["Fake-Folder-1", "Fake-Own-2"])
+        let ids = Dictionary(uniqueKeysWithValues: f.library.items.map { ($0.name, $0.id) })
+        #expect(f.library.resolve(.password, for: ids["inherits"]!) == Resolved(value: PasswordMode.saved, sourceId: ids["Site"]))
+        #expect(f.vault.secrets[ids["own"]!] == "Fake-Own-2")
+        #expect(try !f.text().contains("Fake-"))
+    }
+
+    @Test func importWithoutKeychainStillWorksAndSaysSo() throws {
+        let f = try Fixture()
+        f.vault.fails = true
+        #expect(try f.library.importPlan(ImportFile.open(path: importFixture()).unlock(password: "")) == 2)
+        #expect(f.library.items.count == 3)
+        #expect(f.library.items.allSatisfy { f.mode($0.id) == PasswordMode.ask })
+    }
+
+    private func importFixture() -> String {
+        URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/fake-import.xml").path
+    }
+
     /// The whole folder, not just one file: connections, backups and anything left behind.
     @Test func noFileEverContainsAPassword() throws {
         let f = try Fixture()

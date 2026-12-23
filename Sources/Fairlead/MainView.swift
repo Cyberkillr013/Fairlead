@@ -26,6 +26,7 @@ struct MainView: View {
         .tint(.accentTeal)
         .sheet(item: $model.editing) { Editor($0) }
         .sheet(isPresented: $model.showsBackups) { BackupsView() }
+        .sheet(isPresented: $model.showsImport) { ImportView() }
         .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(
             get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }), presenting: model.deleting) { _ in
             Button("Delete", role: .destructive) { model.confirmDelete() }
@@ -59,6 +60,7 @@ extension MainView {
         VStack(spacing: 10) {
             Text("No connections yet").font(.headline)
             Button("New Connection…") { model.add(.rdp) }
+            Button("Import from mRemoteNG…") { model.showsImport = true }
             Button("Add Examples") { model.addExamples() }
                 .help("Adds fake servers so you can try things out")
         }
@@ -120,7 +122,7 @@ struct ToolbarRow: View {
                 HStack(spacing: 0) {
                     IconButton("New Connection (⌘N)", "plus") { model.add(.rdp) }
                     IconButton("New Folder (⇧⌘N)", "folder.badge.plus") { model.add(.folder) }
-                    IconButton("Import confCons.xml (arrives in milestone 4)", "square.and.arrow.down") {}.disabled(true)
+                    IconButton("Import from mRemoteNG (⇧⌘I)", "square.and.arrow.down") { model.showsImport = true }
                 }
                 .padding(3).controlGlass()
                 Spacer(minLength: 0)

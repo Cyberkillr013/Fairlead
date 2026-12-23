@@ -128,7 +128,7 @@ struct Editor: View {
             if item.hasSecurityException {
                 Section {
                     Label("This connection has a security exception. It applies to this connection only and is marked in the tree and the session.",
-                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
                 }
             }
         } else {

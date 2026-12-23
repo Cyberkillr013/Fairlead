@@ -114,6 +114,10 @@ pub(crate) fn resolve(items: &[Item], id: &str, field: Field) -> Resolved {
     Resolved { value: field.app_default().into(), source_id: None }
 }
 
+pub(crate) fn resolve_from(items: &[Item], parent: Option<&str>, field: Field) -> String {
+    parent.map_or_else(|| field.app_default().into(), |p| resolve(items, p, field).value)
+}
+
 /// The item and everything below it.
 pub(crate) fn subtree(items: &[Item], id: &str) -> Vec<String> {
     items.iter().filter(|i| chain(items, &i.id).iter().any(|a| a.id == id)).map(|i| i.id.clone()).collect()

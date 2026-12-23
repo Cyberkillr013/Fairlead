@@ -15,6 +15,8 @@ enum DebugSnapshot {
         func storedIDs() throws -> Set<String> { [] }
     }
 
+    /// A fake file for the import window to open by itself.
+    static var snapshotImport: URL?
     static let file = FileManager.default.temporaryDirectory.appending(path: "fairlead-snapshot-\(UUID())/connections.json").path
 
     private static var folder: URL? {
@@ -47,6 +49,15 @@ enum DebugSnapshot {
         model.showsBackups = true
         await shot("backups-dark")
         model.showsBackups = false
+        if let file = ProcessInfo.processInfo.environment["SNAPSHOT_IMPORT"] {
+            snapshotImport = URL(filePath: file)
+            model.showsImport = true
+            await shot("import-dark")
+            NSApp.appearance = NSAppearance(named: .aqua)
+            await shot("import-light")
+            model.showsImport = false
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
         model.selection = ids["legacy-hmi"]
         await shot("dark")
         try? FileManager.default.removeItem(at: URL(filePath: file).deletingLastPathComponent())

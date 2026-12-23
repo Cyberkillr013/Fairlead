@@ -102,6 +102,20 @@ public final class Library {
         try store.passwordsPurged(ids: ids)
     }
 
+    /// Imports everything in the plan. Returns how many passwords the Keychain
+    /// refused; those connections simply ask for theirs.
+    public func importPlan(_ plan: ImportPlan) throws -> Int {
+        try store.import(plan: plan)
+        defer { items = store.items() }
+        var saved: [String] = [], refused = 0
+        for id in plan.passwordIds() {
+            guard let secret = plan.password(id: id) else { continue }
+            do { try vault.setPassword(secret, for: id); saved.append(id) } catch { refused += 1 }
+        }
+        try store.passwordsSaved(ids: saved)
+        return refused
+    }
+
     // MARK: Backups
 
     public func setBackupPolicy(_ policy: BackupPolicy) throws { try store.setBackupPolicy(policy: policy) }

@@ -65,6 +65,11 @@ public func userMessage(_ error: any Error) -> String {
     case CoreError.Damaged(let message): "The connection file can't be read: \(message)."
     case CoreError.TooNew: "The connection file was made by a newer version of Fairlead."
     case CoreError.Io(let message): "The connection file couldn't be opened or saved: \(message)."
+    case ImportError.WrongPassword: "That master password doesn't unlock this file."
+    case ImportError.NotMRemoteNg: "This isn't an mRemoteNG connection file."
+    case ImportError.Unsupported(let message): message
+    case ImportError.Damaged(let message): "The file is damaged: \(message)."
+    case ImportError.Io(let message): "The file couldn't be opened: \(message)."
     case let error as KeychainError: error.message
     default: error.localizedDescription
     }

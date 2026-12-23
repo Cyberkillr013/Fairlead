@@ -112,7 +112,7 @@ private struct Row<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).foregroundStyle(warning ? Color.orange : .secondary).frame(width: 74, alignment: .leading)
+            Text(title).foregroundStyle(warning ? Color.caution : .secondary).frame(width: 74, alignment: .leading)
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: 22)

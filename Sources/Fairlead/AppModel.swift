@@ -68,6 +68,7 @@ final class AppModel {
     var deleting: Item?
     var notice: Notice?
     var showsBackups = false
+    var showsImport = false
     private var quick: [String: Item] = [:]
 
     init(library: Library) {
@@ -140,6 +141,14 @@ final class AppModel {
         for id in layout.openTabs where sessionItem(id) == nil { layout.close(id) }
         if selectedItem == nil { selection = fallback.flatMap { library[$0]?.id } ?? library.items.first?.id }
         reportBackupProblem()
+    }
+
+    /// Returns how many passwords the Keychain refused.
+    func finishImport(_ plan: ImportPlan) throws -> Int {
+        defer { reportBackupProblem() }
+        let refused = try library.importPlan(plan)
+        if selection == nil { selection = library.items.first?.id }
+        return refused
     }
 
     // MARK: Backups

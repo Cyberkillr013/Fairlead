@@ -68,6 +68,8 @@ struct FairleadCommands: Commands {
             Button("Close Session") { model.closeActive() }
                 .keyboardShortcut("w").disabled(model.layout.activeTab == nil)
             Divider()
+            Button("Import from mRemoteNG…") { model.showsImport = true }.keyboardShortcut("i", modifiers: [.command, .shift])
+            Divider()
             Button("Back Up Now") { model.backUpNow() }
             Button("Restore from Backup…") { model.showsBackups = true }
         }

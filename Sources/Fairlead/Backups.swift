@@ -88,7 +88,7 @@ struct BackupsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Date(timeIntervalSince1970: Double(backup.createdMs) / 1000), format: .dateTime.day().month().year().hour().minute())
                             .fontWeight(.medium)
-                        Text(subtitle(backup)).font(.callout).foregroundStyle(backup.connections == nil ? Color.orange : .secondary)
+                        Text(subtitle(backup)).font(.callout).foregroundStyle(backup.connections == nil ? Color.caution : .secondary)
                     }
                     .padding(.vertical, 3)
                 }
@@ -138,7 +138,7 @@ struct BackupsView: View {
                 part("Goes back to an older version", preview.changed)
                 part("Will be removed", preview.removed)
                 if !preview.weaker.isEmpty {
-                    Label("Weaker security than now: \(names(preview.weaker))", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Label("Weaker security than now: \(names(preview.weaker))", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.caution)
                 }
                 if !isSame(preview) {
                     Text("What you have now is backed up first, so you can undo this.").font(.callout).foregroundStyle(.secondary)

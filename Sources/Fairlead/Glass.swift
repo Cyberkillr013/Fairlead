@@ -48,6 +48,17 @@ extension NSColor {
 }
 
 extension Color {
+    /// Green and orange that stay readable as text on light backgrounds.
+    static let good = readable(light: (0.08, 0.42, 0.24), dark: (0.45, 0.86, 0.58))
+    static let caution = readable(light: (0.62, 0.32, 0.0), dark: (1.0, 0.72, 0.32))
+
+    private static func readable(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let c = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
+    }
+
     /// The raised pill behind the active tab.
     static let raised = Color(nsColor: NSColor(name: nil) { appearance in
         NSColor(white: 1, alpha: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.2 : 0.8)
