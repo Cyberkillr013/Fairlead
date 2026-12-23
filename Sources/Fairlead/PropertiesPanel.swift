@@ -1,32 +1,23 @@
 import SwiftUI
-import FairleadModel
+import FairleadKit
 
-/// Shows the selected item and where each value comes from. Editing arrives in milestone 2.
+/// Shows and edits the selected item, and where each value comes from.
 struct PropertiesPanel: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let id = model.selection, let item = model.catalog[id] {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(item.name).font(.headline).padding(.bottom, 2)
-                    if item.kind != .folder {
-                        row("Protocol", item.kind == .rdp ? "RDP" : "SSH")
-                        row("Host", item.host)
-                        row("Port", String(item.port))
-                    }
-                    ForEach(Field.applying(to: item.kind), id: \.self) { field in
-                        inherited(field, model.catalog.resolve(field, for: id))
-                    }
-                    if item.kind == .rdp {
-                        row("NLA", item.requiresNLA ? "Required" : "Off (exception)", warning: !item.requiresNLA)
-                        row("TLS", "1.2 or later")
-                    }
+        if let item = model.selectedItem {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(item.name).font(.headline).lineLimit(1)
+                    Spacer()
+                    IconButton("Edit (⌘E)", "pencil") { model.editing = item }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 6)
+                .padding(.leading, 16).padding(.trailing, 8)
+                ScrollView { rows(item).padding(.horizontal, 16).padding(.bottom, 10) }
+                    .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .id(item.id) // a half-typed value must not carry over to the next item
         } else {
             Text("Select a connection to see its properties.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -34,26 +25,124 @@ struct PropertiesPanel: View {
         }
     }
 
-    private func inherited(_ field: Field, _ value: Resolved) -> some View {
-        let origin: String? = switch value.source {
-        case .own: nil
-        case .folder(let name): "Inherited from \(name)"
-        case .appDefault: "App default"
-        }
-        return row(field.title, value.value.isEmpty ? "Not set" : value.value, origin: origin)
-    }
-
-    private func row(_ title: String, _ value: String, origin: String? = nil, warning: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            Text(title).foregroundStyle(.secondary).frame(width: 78, alignment: .leading)
-            if warning { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true) }
-            Text(value).fontWeight(.medium).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            Spacer(minLength: 0)
-            if let origin {
-                Image(systemName: "link").foregroundStyle(Color.accentTeal).help(origin).accessibilityLabel(origin)
+    private func rows(_ item: Item) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Row("Name") { CommitField("Name", item.name) { text in change(item) { $0.name = text } } }
+            if !item.isFolder {
+                Row("Host") { CommitField("Host", item.host) { text in change(item) { $0.host = text } } }
+                Row("Port") { CommitField("Port", String(item.port)) { text in change(item) { $0.port = UInt16(text) ?? 0 } } }
+            }
+            ForEach(fieldsFor(kind: item.kind), id: \.self) { inheritable($0, item) }
+            if item.kind == .rdp {
+                Row("NLA", warning: !item.nlaRequired) {
+                    Picker("NLA", selection: Binding(get: { item.nlaRequired }, set: { on in change(item) { $0.nlaRequired = on } })) {
+                        Text("Required").tag(true)
+                        Text("Off (exception)").tag(false)
+                    }
+                }
+                Row("TLS", warning: item.minTls == .tls10) {
+                    Picker("Minimum TLS", selection: Binding(get: { item.minTls }, set: { tls in change(item) { $0.minTls = tls } })) {
+                        ForEach(MinTls.all, id: \.self) { Text($0.title) }
+                    }
+                }
             }
         }
-        .font(.callout)
-        .accessibilityElement(children: .combine)
+        .font(.callout).controlSize(.small).pickerStyle(.menu).labelsHidden()
+    }
+
+    @discardableResult
+    private func change(_ item: Item, _ edit: (inout Item) -> Void) -> Bool {
+        var copy = model.library[item.id] ?? item
+        edit(&copy)
+        return model.attempt("Couldn't save the change") { try model.library.save(copy) }
+    }
+
+    private func inheritable(_ field: Field, _ item: Item) -> some View {
+        let value = model.library.resolve(field, for: item.id)
+        let isOwn = value.sourceId == item.id
+        let origin = value.sourceId.flatMap { model.library[$0]?.name }.map { "Inherited from \($0)" } ?? "App default"
+        return Row(field.title) {
+            HStack(spacing: 4) {
+                if field == .password {
+                    Text(field.display(value.value)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button { model.editing = item } label: {
+                        Image(systemName: isOwn ? "pencil.circle" : "link").foregroundStyle(isOwn ? Color.secondary : .accentTeal)
+                            .frame(width: 20, height: 18).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help((isOwn ? "Set here" : origin) + ". Click to change the password.")
+                    .accessibilityLabel("Change password")
+                } else if !isOwn {
+                    Text(value.value.isEmpty ? "Not set" : field.display(value.value)).lineLimit(1).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                } else if let choices = field.choices {
+                    Picker(field.title, selection: Binding(get: { value.value }, set: { set(field, $0, item) })) {
+                        ForEach(choices.contains(value.value) ? choices : choices + [value.value], id: \.self) { Text(field.display($0)) }
+                    }
+                } else {
+                    CommitField(field.title, value.value) { set(field, $0, item) }
+                }
+                if field != .password {
+                    Button { set(field, isOwn ? nil : value.value, item) } label: {
+                        Image(systemName: isOwn ? "pencil.circle" : "link").foregroundStyle(isOwn ? Color.secondary : .accentTeal)
+                            .frame(width: 20, height: 18).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isOwn ? "Set here. Click to inherit instead." : "\(origin). Click to set it here.")
+                    .accessibilityLabel(isOwn ? "Inherit \(field.title)" : "\(origin). Set \(field.title) here")
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func set(_ field: Field, _ value: String?, _ item: Item) -> Bool {
+        model.attempt("Couldn't save the change") { try model.library.set(field, to: value, for: item.id) }
+    }
+}
+
+private struct Row<Content: View>: View {
+    let title: String, warning: Bool
+    @ViewBuilder let content: Content
+
+    init(_ title: String, warning: Bool = false, @ViewBuilder content: () -> Content) {
+        self.title = title; self.warning = warning; self.content = content()
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).foregroundStyle(warning ? Color.orange : .secondary).frame(width: 74, alignment: .leading)
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: 22)
+    }
+}
+
+/// A text field that saves on Return or when it loses focus, and goes back to
+/// the saved value if the change is refused.
+private struct CommitField: View {
+    let title: String, saved: String, commit: (String) -> Bool
+    @ViewState private var text: String
+    @FocusState private var focused: Bool
+
+    init(_ title: String, _ saved: String, commit: @escaping (String) -> Bool) {
+        self.title = title; self.saved = saved; self.commit = commit
+        _text = ViewState(initialValue: saved)
+    }
+
+    var body: some View {
+        TextField(title, text: $text)
+            .textFieldStyle(.plain).focused($focused)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.primary.opacity(focused ? 0.12 : 0.06), in: .rect(cornerRadius: 6))
+            .onSubmit(save)
+            .onChange(of: focused) { _, now in if !now { save() } }
+            .onChange(of: saved) { _, new in text = new }
+            .onExitCommand { text = saved; focused = false }
+    }
+
+    private func save() {
+        if text != saved, !commit(text) { text = saved }
     }
 }

@@ -1,5 +1,5 @@
 import SwiftUI
-import FairleadModel
+import FairleadKit
 
 struct SessionArea: View {
     @Environment(AppModel.self) private var model
@@ -31,11 +31,12 @@ struct SessionPane: View {
             VStack(spacing: 6) {
                 if !pane.tabs.isEmpty { tabStrip(pane) }
                 Group {
-                    if let id = pane.active, let item = model.catalog[id] {
-                        DemoSession(item: item, user: model.catalog.resolve(.username, for: id).value)
+                    if let id = pane.active, let item = model.sessionItem(id) {
+                        DemoSession(item: item, user: model.username(for: id))
                     } else {
                         ContentUnavailableView("No Open Sessions", systemImage: "display",
                                                description: Text("Double-click a connection, or type a host in Quick connect."))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color(nsColor: .windowBackgroundColor))
                     }
                 }
@@ -49,24 +50,24 @@ struct SessionPane: View {
 
     private func tabStrip(_ pane: SessionLayout.Pane) -> some View {
         ScrollView(.horizontal) {
-            GlassEffectContainer(spacing: 4) {
-                HStack(spacing: 4) {
-                    ForEach(pane.tabs, id: \.self) { id in
-                        if let item = model.catalog[id] {
-                            SessionTab(item: item, active: id == pane.active, focused: index == model.layout.focused)
-                        }
+            HStack(spacing: 2) {
+                ForEach(pane.tabs, id: \.self) { id in
+                    if let item = model.sessionItem(id) {
+                        SessionTab(item: item, active: id == pane.active)
                     }
                 }
             }
-            .padding(.vertical, 1)
+            .padding(3)
         }
         .scrollIndicators(.never)
-        .frame(height: 32)
+        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 36)
+        .clipShape(.capsule)
+        .controlGlass()
     }
 }
 
 struct SessionTab: View {
-    let item: Item, active: Bool, focused: Bool
+    let item: Item, active: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -83,7 +84,8 @@ struct SessionTab: View {
         }
         .buttonStyle(.plain)
         .padding(.trailing, 4)
-        .glassEffect(active ? .clear.tint(.accentTeal.opacity(focused ? 0.38 : 0.2)).interactive() : .clear.interactive(), in: .capsule)
+        .foregroundStyle(active ? .primary : .secondary)
+        .background { if active { Capsule().fill(Color.raised).shadow(color: .black.opacity(0.15), radius: 2, y: 1) } }
         .contextMenu {
             Button("Move to Other Side") { withAnimation(.snappy) { model.layout.moveToOtherPane(item.id) } }
                 .disabled(!model.layout.canSplit)

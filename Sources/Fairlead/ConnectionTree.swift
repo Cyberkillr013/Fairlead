@@ -1,6 +1,6 @@
 import SwiftUI
 import AppKit
-import FairleadModel
+import FairleadKit
 
 /// The connection tree. AppKit's outline view gives native keyboard control,
 /// type-select, double-click and context menus.
@@ -14,6 +14,8 @@ struct ConnectionTree: NSViewRepresentable {
         let column = NSTableColumn(identifier: .init("name"))
         tree.addTableColumn(column)
         tree.outlineTableColumn = column
+        tree.autoresizesOutlineColumn = false
+        tree.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tree.headerView = nil
         tree.style = .inset // .sourceList brings its own backdrop and dims text
         tree.backgroundColor = .clear
@@ -29,6 +31,8 @@ struct ConnectionTree: NSViewRepresentable {
         menu.delegate = context.coordinator
         tree.menu = menu
         context.coordinator.tree = tree
+        context.coordinator.register(tree)
+        tree.onDelete = { [weak model] in model?.deleting = model?.selectedItem }
 
         let scroll = NSScrollView()
         scroll.documentView = tree
@@ -39,15 +43,20 @@ struct ConnectionTree: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
-        context.coordinator.update(.init(catalog: model.catalog, visible: model.visibleIDs,
+        context.coordinator.update(.init(items: model.library.items, visible: model.visibleIDs,
                                          open: Set(model.layout.openTabs), filtering: model.isFiltering),
                                    selection: model.selection)
     }
 
     final class TreeView: NSOutlineView {
         var onReturn: () -> Void = {}
+        var onDelete: () -> Void = {}
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 36 || event.keyCode == 76 { onReturn() } else { super.keyDown(with: event) }
+            switch event.keyCode {
+            case 36, 76: onReturn()
+            case 51, 117: onDelete()
+            default: super.keyDown(with: event)
+            }
         }
         override var mouseDownCanMoveWindow: Bool { false }
     }
@@ -59,7 +68,7 @@ struct ConnectionTree: NSViewRepresentable {
     }
 
     struct Snapshot: Equatable {
-        var catalog: Catalog, visible: Set<String>, open: Set<String>, filtering: Bool
+        var items: [Item], visible: Set<String>, open: Set<String>, filtering: Bool
     }
 
     @MainActor
@@ -68,6 +77,8 @@ struct ConnectionTree: NSViewRepresentable {
         weak var tree: TreeView?
         private var snapshot: Snapshot?
         private var refs: [String: Ref] = [:]
+        private var byID: [String: Item] = [:]
+        private var byParent: [String?: [Item]] = [:]
         private var collapsed: Set<String> = []
         private var isUpdating = false
 
@@ -79,8 +90,12 @@ struct ConnectionTree: NSViewRepresentable {
             defer { isUpdating = false }
             if new != snapshot {
                 snapshot = new
+                byID = Dictionary(uniqueKeysWithValues: new.items.map { ($0.id, $0) })
+                byParent = Dictionary(grouping: new.items.filter { new.visible.contains($0.id) }, by: \.parent)
+                refs = refs.filter { byID[$0.key] != nil }
                 tree.reloadData()
                 expand(nil)
+                tree.sizeLastColumnToFit()
             }
             let row = selection.flatMap { refs[$0] }.map { tree.row(forItem: $0) } ?? -1
             if row != tree.selectedRow {
@@ -96,10 +111,7 @@ struct ConnectionTree: NSViewRepresentable {
             }
         }
 
-        private func children(_ parent: String?) -> [Item] {
-            guard let snapshot else { return [] }
-            return snapshot.catalog.children(of: parent).filter { snapshot.visible.contains($0.id) }
-        }
+        private func children(_ parent: String?) -> [Item] { byParent[parent] ?? [] }
 
         private func ref(_ id: String) -> Ref {
             if let ref = refs[id] { return ref }
@@ -108,7 +120,7 @@ struct ConnectionTree: NSViewRepresentable {
             return ref
         }
 
-        private func item(_ any: Any?) -> Item? { (any as? Ref).flatMap { snapshot?.catalog[$0.id] } }
+        private func item(_ any: Any?) -> Item? { (any as? Ref).flatMap { byID[$0.id] } }
 
         func activate(row: Int) {
             guard let tree, row >= 0, let ref = tree.item(atRow: row), let item = item(ref) else { return }
@@ -125,6 +137,50 @@ struct ConnectionTree: NSViewRepresentable {
         func outlineView(_ view: NSOutlineView, child index: Int, ofItem any: Any?) -> Any { ref(children((any as? Ref)?.id)[index].id) }
         func outlineView(_ view: NSOutlineView, isItemExpandable any: Any) -> Bool { item(any)?.kind == .folder }
         func outlineView(_ view: NSOutlineView, typeSelectStringFor column: NSTableColumn?, item any: Any) -> String? { item(any)?.name }
+
+        // MARK: Drag and drop
+
+        private static let dragType = NSPasteboard.PasteboardType("local.fairlead.item")
+
+        func outlineView(_ view: NSOutlineView, pasteboardWriterForItem any: Any) -> (any NSPasteboardWriting)? {
+            // While a search hides items, "between these two" would be a guess.
+            guard snapshot?.filtering == false, let item = item(any) else { return nil }
+            let entry = NSPasteboardItem()
+            entry.setString(item.id, forType: Self.dragType)
+            return entry
+        }
+
+        func outlineView(_ view: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem any: Any?, proposedChildIndex index: Int) -> NSDragOperation {
+            guard let id = dragged(info), byID[id] != nil else { return [] }
+            var folder = item(any)
+            if let target = folder, target.kind != .folder {
+                // Dropping on a connection means the folder it is in.
+                folder = target.parent.flatMap { byID[$0] }
+                view.setDropItem(folder.map { ref($0.id) }, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            if let folder, model.library.isInside(folder.id, id) { return [] }
+            return .move
+        }
+
+        func outlineView(_ view: NSOutlineView, acceptDrop info: any NSDraggingInfo, item any: Any?, childIndex index: Int) -> Bool {
+            guard let id = dragged(info) else { return false }
+            let folder = item(any)?.id
+            // The next sibling that isn't the dragged item itself; none means "at the end".
+            let before = index < 0 ? nil : children(folder).dropFirst(index).first { $0.id != id }?.id
+            return model.attempt("Couldn't move it") { try model.library.move(id, into: folder, before: before) }
+        }
+
+        /// Only accepts drags that started in this tree.
+        private func dragged(_ info: any NSDraggingInfo) -> String? {
+            guard info.draggingSource as? NSOutlineView === tree else { return nil }
+            return info.draggingPasteboard.string(forType: Self.dragType)
+        }
+
+        func register(_ tree: NSOutlineView) {
+            tree.registerForDraggedTypes([Self.dragType])
+            tree.setDraggingSourceOperationMask(.move, forLocal: true)
+            tree.setDraggingSourceOperationMask([], forLocal: false)
+        }
 
         // MARK: Delegate
 
@@ -159,28 +215,34 @@ struct ConnectionTree: NSViewRepresentable {
             menu.removeAllItems()
             menu.autoenablesItems = false
             guard let tree, let item = item(tree.item(atRow: tree.clickedRow)) else { return }
-            func add(_ title: String, enabled: Bool = true, _ action: Selector?) {
+            func add(_ title: String, _ action: Selector) {
                 let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
                 entry.target = self
                 entry.representedObject = item.id
-                entry.isEnabled = enabled
                 menu.addItem(entry)
             }
-            if item.kind != .folder {
+            if item.kind == .folder {
+                add("New Connection…", #selector(newConnection))
+                add("New Folder…", #selector(newFolder))
+                menu.addItem(.separator())
+            } else {
                 add("Connect", #selector(connectItem))
-                add(item.isFavorite ? "Remove from Favorites" : "Add to Favorites", #selector(favoriteItem))
+                add(item.favorite ? "Remove from Favorites" : "Add to Favorites", #selector(favoriteItem))
                 menu.addItem(.separator())
             }
-            // Editing arrives in milestone 2.
-            add("Edit…", enabled: false, nil)
-            add("Duplicate", enabled: false, nil)
-            add("Delete…", enabled: false, nil)
+            add("Edit…", #selector(editItem))
+            if item.kind != .folder { add("Duplicate", #selector(duplicateItem)) }
+            add("Delete…", #selector(deleteItem))
         }
 
-        @objc private func connectItem(_ sender: NSMenuItem) { (sender.representedObject as? String).map(model.connect) }
-        @objc private func favoriteItem(_ sender: NSMenuItem) {
-            if let id = sender.representedObject as? String { model.catalog.toggleFavorite(id) }
-        }
+        private func id(_ sender: NSMenuItem) -> String { sender.representedObject as? String ?? "" }
+        @objc private func connectItem(_ sender: NSMenuItem) { model.connect(id(sender)) }
+        @objc private func favoriteItem(_ sender: NSMenuItem) { model.toggleFavorite(id(sender)) }
+        @objc private func editItem(_ sender: NSMenuItem) { model.editing = byID[id(sender)] }
+        @objc private func duplicateItem(_ sender: NSMenuItem) { model.duplicate(id(sender)) }
+        @objc private func deleteItem(_ sender: NSMenuItem) { model.deleting = byID[id(sender)] }
+        @objc private func newConnection(_ sender: NSMenuItem) { model.editing = Item(new: .rdp, parent: id(sender)) }
+        @objc private func newFolder(_ sender: NSMenuItem) { model.editing = Item(new: .folder, parent: id(sender)) }
     }
 
     /// Draws its own selection, because the system one assumes an opaque sidebar.
@@ -221,15 +283,15 @@ struct ConnectionTree: NSViewRepresentable {
 
         func show(_ item: Item, connected: Bool) {
             let symbol = switch item.kind { case .folder: "folder"; case .rdp: "display"; case .ssh: "terminal" }
-            imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.kind.rawValue)
+            imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.isFolder ? "Folder" : item.kind == .rdp ? "RDP" : "SSH")
             imageView?.contentTintColor = .labelColor
             textField?.stringValue = item.name
             textField?.textColor = .labelColor
             textField?.font = .systemFont(ofSize: 13, weight: item.kind == .folder ? .semibold : .medium)
             toolTip = item.host.isEmpty ? nil : item.host
             badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            if item.hasSecurityException { badge("exclamationmark.triangle.fill", "Security exception: NLA is off", .systemOrange) }
-            if item.isFavorite { badge("star.fill", "Favorite", .secondaryLabelColor) }
+            if item.hasSecurityException { badge("exclamationmark.triangle.fill", "Security exception", .systemOrange) }
+            if item.favorite { badge("star.fill", "Favorite", .secondaryLabelColor) }
             if connected { badge("circle.fill", "Session open", .systemGreen, size: 8) }
         }
 

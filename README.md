@@ -2,22 +2,29 @@
 
 A native macOS remote connection manager for RDP and SSH, with an mRemoteNG-style workflow.
 
-**Status: milestone 1 of 9.** The window, tree, properties, tabs and split work with fake data.
-Nothing connects to a server yet, and changes are not saved.
+**Status: milestone 2 of 9.** Connections and folders can be added, edited, moved, searched and saved,
+with passwords in the Keychain. Nothing connects to a server yet: sessions are demos.
 
 ## Build
 
-Needs an Apple silicon Mac with macOS 26 or later and Apple's Command Line Tools. Xcode is not required.
+Needs an Apple silicon Mac with macOS 26 or later and Apple's Command Line Tools and
+[Rust](https://rustup.rs). Xcode is not required.
 
-    swift test
+    ./Scripts/test.sh
     ./Scripts/bundle.sh
     open dist/Fairlead.app
 
 ## Layout
 
-- `Sources/FairleadModel`: tree, inheritance, search, tabs and quick connect parsing
+- `core`: Rust core with the connection tree, inheritance, validation and safe saving
+- `Sources/FairleadKit`: Keychain, library and tab logic
 - `Sources/Fairlead`: the SwiftUI and AppKit app
 - `Scripts`: packaging and icon
+
+## Where your data is
+
+- Connections: `~/Library/Application Support/Fairlead/connections.json`, readable only by you. It never contains passwords.
+- Passwords: the login keychain, one entry per item.
 
 ## Rules
 

@@ -1,28 +1,42 @@
 import SwiftUI
 import AppKit
 
-/// How much colour Fairlead adds to the glass. macOS already applies the tint the
-/// user chose in System Settings, so by default Fairlead adds none.
+/// How much colour is laid over the frosted window backdrop.
 enum GlassTint {
-    static let key = "glassTint"
-    static let standard = 0.0
+    static let key = "frostTint"
+    static let standard = 0.4
 }
 
-/// A clear glass panel. The window itself is transparent and panels never sit on
-/// other glass, so each one refracts what is behind the window directly.
-struct GlassPanel: NSViewRepresentable {
+/// The frosted sheet behind the whole window: the desktop, blurred, plus a tint.
+struct FrostedBackdrop: View {
     let tint: Double
 
-    func makeNSView(context: Context) -> NSGlassEffectView {
-        let view = NSGlassEffectView()
-        view.style = .clear
-        view.cornerRadius = Metrics.panelRadius
+    var body: some View {
+        BehindWindowBlur()
+            .overlay(Color(nsColor: .glassTint).opacity(tint))
+            .clipShape(.rect(cornerRadius: Metrics.windowRadius))
+    }
+}
+
+private struct BehindWindowBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .active
+        // Behind-window blur ignores layer clipping, so round it with a mask.
+        let r = Metrics.windowRadius
+        let mask = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        view.maskImage = mask
         return view
     }
-
-    func updateNSView(_ view: NSGlassEffectView, context: Context) {
-        view.tintColor = tint > 0 ? .glassTint.withAlphaComponent(tint) : nil
-    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 extension NSColor {
@@ -34,6 +48,12 @@ extension NSColor {
 }
 
 extension Color {
+    /// The raised pill behind the active tab.
+    static let raised = Color(nsColor: NSColor(name: nil) { appearance in
+        NSColor(white: 1, alpha: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.2 : 0.8)
+    })
+    /// Dark enough behind white button text in both appearances.
+    static let accentFill = Color(red: 0.05, green: 0.42, blue: 0.51)
     static let accentTeal = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.53, green: 0.85, blue: 0.91, alpha: 1)
@@ -42,18 +62,21 @@ extension Color {
 }
 
 enum Metrics {
-    static let panelRadius: CGFloat = 20
+    static let windowRadius: CGFloat = 26
+    static let panelRadius: CGFloat = 18
     static let gap: CGFloat = 8
 }
 
 extension View {
-    /// Clear, reactive glass for floating controls.
+    /// Frosted glass for the sidebar, toolbar and tab strips.
     func controlGlass(_ shape: some Shape = .capsule) -> some View {
-        glassEffect(.clear.interactive(), in: shape)
+        // Behind the content rather than around it, so text keeps the normal
+        // light and dark colours instead of the glass's own.
+        background { Color.clear.glassEffect(.regular, in: shape) }
     }
 }
 
-/// Makes the hosting window see-through so the glass has something to refract.
+/// Makes the hosting window see-through so the backdrop can blur the desktop.
 struct TransparentWindow: NSViewRepresentable {
     final class Probe: NSView {
         override func viewDidMoveToWindow() {
@@ -61,8 +84,6 @@ struct TransparentWindow: NSViewRepresentable {
             guard let window else { return }
             window.isOpaque = false
             window.backgroundColor = .clear
-            // Without this, clicks in the see-through gaps would land in the app behind.
-            window.ignoresMouseEvents = false
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.minSize = NSSize(width: 860, height: 560)

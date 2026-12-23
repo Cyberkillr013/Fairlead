@@ -3,6 +3,7 @@
 build/
 target/
 dist/
+Generated/
 *.app/
 *.dSYM/
 DerivedData/

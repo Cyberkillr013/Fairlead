@@ -11,8 +11,8 @@ struct SettingsView: View {
                 Text("Light").tag(Appearance.light)
                 Text("Dark").tag(Appearance.dark)
             }
-            Slider(value: $tint, in: 0...0.8) {
-                Text("Window glass")
+            Slider(value: $tint, in: 0...0.9) {
+                Text("Window tint")
             } minimumValueLabel: { Text("Clear") } maximumValueLabel: { Text("Tinted") }
             Text("More tint makes text easier to read over a busy desktop.")
                 .font(.callout).foregroundStyle(.secondary)

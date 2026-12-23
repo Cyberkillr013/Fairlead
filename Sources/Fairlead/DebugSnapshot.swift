@@ -1,29 +1,55 @@
 #if DEBUG
 import AppKit
+import FairleadKit
 
-/// Debug builds only: `Fairlead --snapshot <folder>` draws the app's own window to
-/// PNG files and quits, to check layout. Glass is composited by macOS outside the
-/// app, so it does not appear in these images.
+/// Debug builds only: `Fairlead --snapshot <folder>` draws the app's own windows to
+/// PNG files and quits, to check layout. It uses example data in a temporary file
+/// and never touches the user's connections or Keychain. Glass is composited by
+/// macOS outside the app, so it does not appear in these images.
 @MainActor
 enum DebugSnapshot {
-    static func runIfRequested(_ model: AppModel) async {
+    struct NoVault: PasswordVault {
+        func password(for id: String) throws -> String? { nil }
+        func setPassword(_ password: String, for id: String) throws {}
+        func deletePassword(for id: String) throws {}
+    }
+
+    static let file = FileManager.default.temporaryDirectory.appending(path: "fairlead-snapshot-\(UUID())/connections.json").path
+
+    private static var folder: URL? {
         let args = CommandLine.arguments
-        guard let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) else { return }
-        let folder = URL(fileURLWithPath: args[i + 1])
-        try? await Task.sleep(for: .seconds(2))
-        for (name, look) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-            NSApp.appearance = NSAppearance(named: look)
-            try? await Task.sleep(for: .seconds(1))
+        guard let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) else { return nil }
+        return URL(fileURLWithPath: args[i + 1])
+    }
+    static var isRequested: Bool { folder != nil }
+
+    static func runIfRequested(_ model: AppModel) async {
+        guard let folder else { return }
+        func shot(_ name: String) async {
+            try? await Task.sleep(for: .milliseconds(700))
             capture(to: folder.appendingPathComponent("\(name).png"))
         }
-        model.sidebarVisible = false
-        try? await Task.sleep(for: .seconds(1))
-        capture(to: folder.appendingPathComponent("no-sidebar.png"))
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await shot("empty")
+        model.addExamples()
+        let ids = Dictionary(uniqueKeysWithValues: model.library.items.map { ($0.name, $0.id) })
+        for name in ["dc01", "app03", "web-01"] { model.connect(ids[name]!) }
+        model.toggleSplit()
+        await shot("light")
+        model.editing = model.library[ids["dc01"]!]
+        await shot("edit-light")
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await shot("edit-dark")
+        model.editing = nil
+        model.selection = ids["legacy-hmi"]
+        await shot("dark")
+        try? FileManager.default.removeItem(at: URL(filePath: file).deletingLastPathComponent())
         exit(0)
     }
 
     private static func capture(to url: URL) {
-        guard let view = NSApp.windows.first(where: \.isVisible)?.contentView?.superview,
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.canBecomeMain }),
+              let view = (window.attachedSheet ?? window).contentView?.superview,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)

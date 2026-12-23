@@ -1,8 +1,9 @@
 #!/bin/bash
-# Builds dist/Fairlead.app. Needs only Apple's Command Line Tools.
+# Builds dist/Fairlead.app. Needs Apple's Command Line Tools and Rust.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+./Scripts/build-core.sh
 swift build -c release --product Fairlead
 bin="$(swift build -c release --show-bin-path)/Fairlead"
 app="dist/Fairlead.app"

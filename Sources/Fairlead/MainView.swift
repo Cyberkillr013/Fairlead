@@ -1,13 +1,14 @@
 import SwiftUI
-import FairleadModel
+import FairleadKit
 
 struct MainView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(AppModel.self) fileprivate var model
     @AppStorage(GlassTint.key) private var tint = GlassTint.standard
     @AppStorage("sidebarWidth") private var sidebarWidth = 280.0
     @AppStorage("propertiesHeight") private var propertiesHeight = 290.0
 
     var body: some View {
+        @Bindable var model = model
         HStack(spacing: 0) {
             if model.sidebarVisible {
                 sidebar.frame(width: sidebarWidth).transition(.move(edge: .leading).combined(with: .opacity))
@@ -19,21 +20,47 @@ struct MainView: View {
             }
         }
         .padding(Metrics.gap)
+        .background { FrostedBackdrop(tint: tint) }
         .background { TransparentWindow() }
         .ignoresSafeArea()
         .tint(.accentTeal)
+        .sheet(item: $model.editing) { Editor($0) }
+        .alert("Delete “\(model.deleting?.name ?? "")”?", isPresented: Binding(
+            get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }), presenting: model.deleting) { _ in
+            Button("Delete", role: .destructive) { model.confirmDelete() }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            let inside = model.count(inside: item)
+            Text((inside > 0 ? "This also deletes the \(inside == 1 ? "item" : "\(inside) items") inside it. " : "")
+                 + "Saved passwords are removed from the Keychain. You can't undo this.")
+        }
+        .alert(model.notice?.title ?? "", isPresented: Binding(
+            get: { model.notice != nil && model.editing == nil }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { _ in
+            Button("OK") {}
+        } message: { Text($0.text) }
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
             SidebarHeader()
-            ConnectionTree()
+            ConnectionTree().overlay { if model.library.items.isEmpty { emptyTree } }
             ResizeHandle(axis: .vertical, value: $propertiesHeight, range: 160...460, inverted: true)
                 .overlay { Divider() }
             PropertiesPanel().frame(height: propertiesHeight)
         }
-        .background { GlassPanel(tint: tint) }
         .clipShape(.rect(cornerRadius: Metrics.panelRadius))
+        .controlGlass(.rect(cornerRadius: Metrics.panelRadius))
+    }
+}
+
+extension MainView {
+    fileprivate var emptyTree: some View {
+        VStack(spacing: 10) {
+            Text("No connections yet").font(.headline)
+            Button("New Connection…") { model.add(.rdp) }
+            Button("Add Examples") { model.addExamples() }
+                .help("Adds fake servers so you can try things out")
+        }
     }
 }
 
@@ -90,8 +117,8 @@ struct ToolbarRow: View {
                         .controlGlass()
                 }
                 HStack(spacing: 0) {
-                    IconButton("New Connection (arrives in milestone 2)", "plus") {}.disabled(true)
-                    IconButton("New Folder (arrives in milestone 2)", "folder.badge.plus") {}.disabled(true)
+                    IconButton("New Connection (⌘N)", "plus") { model.add(.rdp) }
+                    IconButton("New Folder (⇧⌘N)", "folder.badge.plus") { model.add(.folder) }
                     IconButton("Import confCons.xml (arrives in milestone 4)", "square.and.arrow.down") {}.disabled(true)
                 }
                 .padding(3).controlGlass()
@@ -101,6 +128,7 @@ struct ToolbarRow: View {
                 HStack(spacing: 0) {
                     IconButton(model.layout.isSplit ? "Merge Panes" : "Split Side by Side", "rectangle.split.2x1") { model.toggleSplit() }
                         .disabled(!model.layout.canSplit)
+                    IconButton("Reconnect (arrives with real sessions)", "arrow.clockwise") {}.disabled(true)
                     IconButton("Disconnect", "power") { model.closeActive() }
                         .disabled(model.layout.activeTab == nil)
                 }
@@ -114,7 +142,7 @@ struct ToolbarRow: View {
 struct QuickConnectBar: View {
     @Environment(AppModel.self) private var model
     @ViewState private var text = ""
-    @ViewState private var kind = ItemKind.ssh
+    @ViewState private var kind = ItemKind.rdp
     @ViewState private var invalid = false
     @FocusState private var focused: Bool
 
@@ -125,10 +153,10 @@ struct QuickConnectBar: View {
                 Text("SSH").tag(ItemKind.ssh)
             }
             .labelsHidden().buttonStyle(.borderless).fixedSize()
-            TextField("Quick connect: user@host", text: $text)
+            TextField("Quick connect: user@host (⌘K)", text: $text)
                 .textFieldStyle(.plain).focused($focused).onSubmit(go)
                 .onChange(of: text) { invalid = false }
-            Button("Connect", action: go).buttonStyle(.glass).disabled(text.isEmpty)
+            Button("Connect", action: go).buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(text.isEmpty)
         }
         .padding(.leading, 10).padding(.trailing, 5).frame(height: 36)
         .controlGlass()
