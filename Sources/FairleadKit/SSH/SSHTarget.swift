@@ -22,7 +22,39 @@ public enum SSHCommand {
     ///
     /// - Parameter extra: the user's own options, from `sshOptionArguments`. They come
     ///   last and ssh keeps the first value it sees, so they can't replace ours.
-    public static func session(_ target: SSHTarget, key: HostKey, knownHosts: String, extra: [String] = []) -> [String] {
+    /// - Parameter tunneled: go through the socket given to `environment` instead of
+    ///   connecting directly.
+    public static func session(_ target: SSHTarget, key: HostKey, knownHosts: String, extra: [String] = [], tunneled: Bool = false) -> [String] {
+        signIn(target, key: key, knownHosts: knownHosts, ours: route(tunneled), extra: extra)
+    }
+
+    /// Options for a server on the way. It opens no shell there, only `exit`, a way
+    /// to the next server.
+    static func hop(_ target: SSHTarget, key: HostKey, knownHosts: String, exit: SSHTunnel.Exit, to host: String, port: UInt16,
+                    extra: [String] = [], tunneled: Bool) -> [String] {
+        let listen = switch exit {
+        case .socket(let path): path
+        case .port(let port): "127.0.0.1:\(port)"
+        }
+        // Its own forwards belong to its own session, which may be open too and hold their ports.
+        let extra = extra.filter { option in !["LocalForward=", "RemoteForward=", "DynamicForward="].contains { option.hasPrefix($0) } }
+        return signIn(target, key: key, knownHosts: knownHosts, ours: route(tunneled) + [
+            "LocalForward=\(listen) \(host.contains(":") ? "[\(host)]" : host):\(port)",
+            // Without this, ssh would go on although another program has the port.
+            "ExitOnForwardFailure=yes",
+            "StreamLocalBindMask=0177", "StreamLocalBindUnlink=no", "GatewayPorts=no", "ClearAllForwardings=no",
+            "SessionType=none", "RemoteCommand=none", "RequestTTY=no", "ForkAfterAuthentication=no",
+        ], extra: extra)
+    }
+
+    /// The first of ProxyCommand and ProxyJump wins, so a proxy in the user's ssh
+    /// settings can't lead around the tunnel. ssh runs this through a shell, but the
+    /// text is fixed: the path is in the environment. Without a socket it just fails.
+    private static func route(_ tunneled: Bool) -> [String] {
+        tunneled ? ["ProxyCommand=/usr/bin/nc -U \"$FAIRLEAD_TUNNEL_SOCKET\"", "ProxyUseFdpass=no"] : []
+    }
+
+    private static func signIn(_ target: SSHTarget, key: HostKey, knownHosts: String, ours: [String], extra: [String]) -> [String] {
         // Plain timing defaults, which the user may set differently.
         let timing = ["ServerAliveInterval=30", "ServerAliveCountMax=3", "ConnectTimeout=15"].filter { ours in
             !extra.contains { $0.prefix { $0 != "=" } == ours.prefix { $0 != "=" } }
@@ -33,13 +65,13 @@ public enum SSHCommand {
             "NumberOfPasswordPrompts=3",
             // Runs our own helper once signed in, so the app knows. See Askpass.
             "PermitLocalCommand=yes", "LocalCommand=exec \"$SSH_ASKPASS\" --connected",
-        ] + timing + extra) + address(target)
+        ] + ours + timing + extra) + address(target)
     }
 
     /// Options for a look at the server's host key. It can't sign in, and what it
     /// "accepts" goes to a throwaway file that is only read to show the fingerprint.
-    static func probe(_ target: SSHTarget, prefer trusted: HostKey?, knownHosts: String) -> [String] {
-        options(common(knownHosts: knownHosts) + [
+    static func probe(_ target: SSHTarget, prefer trusted: HostKey?, knownHosts: String, tunneled: Bool = false) -> [String] {
+        options(common(knownHosts: knownHosts) + route(tunneled) + [
             "StrictHostKeyChecking=accept-new", "HashKnownHosts=no",
             "BatchMode=yes", "PreferredAuthentications=none", "PubkeyAuthentication=no",
             "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
@@ -56,8 +88,24 @@ public enum SSHCommand {
             // A shared connection would skip the host key check.
             "ControlMaster=no", "ControlPath=none",
             "ForwardAgent=no", "ForwardX11=no",
-        ]
+        ] + (knowsProxyException ? ["\(proxyException)=no"] : [])
     }
+
+    /// With this on in the user's ssh settings, the host key wouldn't count behind a
+    /// proxy or tunnel. Not every version of ssh has it, and one that doesn't know an
+    /// option refuses to start.
+    private static let proxyException = "NoHostAuthenticationForProxyCommand"
+    private static let knowsProxyException: Bool = {
+        let ssh = Process()
+        ssh.executableURL = URL(filePath: program)
+        ssh.arguments = ["-G", "-F", "/dev/null", "-o", "\(proxyException)=no", "--", "localhost"]
+        ssh.standardInput = FileHandle.nullDevice
+        ssh.standardOutput = FileHandle.nullDevice
+        ssh.standardError = FileHandle.nullDevice
+        do { try ssh.run() } catch { return false }
+        ssh.waitUntilExit()
+        return ssh.terminationStatus == 0
+    }()
 
     private static func options(_ list: [String]) -> [String] { list.flatMap { ["-o", $0] } }
 
@@ -66,7 +114,9 @@ public enum SSHCommand {
     }
 
     /// A short list, so nothing unexpected from the app's environment reaches ssh.
-    public static func environment(askpass: Askpass?) -> [String: String] {
+    ///
+    /// - Parameter socket: the exit of a tunnel, for arguments made with `tunneled`.
+    public static func environment(askpass: Askpass?, through socket: String? = nil) -> [String: String] {
         let inherited = ProcessInfo.processInfo.environment
         var env = ["TERM": "xterm-256color", "LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"]
         for name in ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"] { env[name] = inherited[name] }
@@ -74,6 +124,12 @@ public enum SSHCommand {
             env["SSH_ASKPASS"] = askpass.helper
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["FAIRLEAD_ASKPASS_SOCKET"] = askpass.socketPath
+        }
+        if let socket {
+            env["FAIRLEAD_TUNNEL_SOCKET"] = socket
+            // ssh starts the proxy with it. Anything a login shell's own settings
+            // print would end up in the connection.
+            env["SHELL"] = "/bin/sh"
         }
         return env
     }
