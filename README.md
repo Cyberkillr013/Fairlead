@@ -20,7 +20,9 @@ Fairlead is free and open source. It isn't affiliated with mRemoteNG, FreeRDP or
 - Import from mRemoteNG (`confCons.xml`), including passwords. If the file has a master password, you need it
 - Passwords in the macOS Keychain
 - Connections through other SSH servers, also for RDP
-- RDP: text clipboard, sound, microphone, printers and smart cards, each only if you turn it on
+- The remote desktop follows the window while you resize it
+- A dropped session shows why, and Fairlead tries to bring it back for a minute (you can change that)
+- RDP: a shared text clipboard, plus sound, microphone, printers and smart cards if you turn them on
 - Automatic backups of your connection list, with a preview before restoring
 - External tools that run before, after or for a connection
 - Light and dark mode
@@ -96,6 +98,11 @@ the Keychain, because each version has a different signature.
 Things you should know:
 
 - Fairlead's own files aren't encrypted. They contain server names and usernames, but no passwords.
+- The text clipboard is shared with a remote desktop by default. When you click or type in one, it
+  gets the text you copied last, unless a password manager marked it as secret. You can turn this
+  off for a connection or a whole folder.
+- A server certificate that your Mac already trusts is accepted without a question, also one that
+  your company installed.
 - Someone who controls your unlocked Mac account can use what you can use.
 - Fairlead doesn't run in Apple's app sandbox.
 
