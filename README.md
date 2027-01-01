@@ -1,12 +1,17 @@
-# Fairlead: remote connection manager for Mac
+# Fairlead: free server and remote connection manager for Mac
 
-Fairlead is a free remote connection manager for macOS, with public source code. It keeps your remote desktops
-(RDP, VNC, Macs), SSH, SFTP, Telnet and web connections in one window. It is made for people who used
-mRemoteNG on Windows and moved to a Mac: a tree of folders and connections on the left, sessions in
-tabs on the right, and settings that connections take over from their folder. It imports your
-mRemoteNG `confCons.xml`.
+Fairlead is a free, native Mac app that keeps all your servers in one window: RDP, SSH, SFTP, VNC, Mac
+screen sharing, Telnet and web pages. Connections sit in a tree of folders on the left, sessions open in
+tabs on the right, and a login set on a folder counts for everything inside. Passwords stay in the macOS
+Keychain.
 
-[Download for Mac](../../releases/latest) · [Website](https://fairlead.wristvault.net/)
+Coming from Windows? Fairlead is also an mRemoteNG alternative for Mac and imports your `confCons.xml`.
+
+**[Download for Mac](../../releases/latest)** · [Website](https://fairlead.wristvault.net/) · [Compare with other tools](https://fairlead.wristvault.net/alternatives.html)
+
+Needs Apple silicon (M1 or later) and macOS 26 or later. Open the `.dmg` and drag Fairlead to Applications.
+Apple hasn't notarized the app, so macOS blocks it the first time: open it once, then go to System Settings >
+Privacy & Security and click **Open Anyway**. [Step by step, and how to check the download](#install).
 
 ![The main window in dark mode: a connection tree, two tabs and a sign-in box](docs/images/main-dark.png)
 
@@ -16,6 +21,16 @@ Server or company domains. Expect rough edges, keep your old tool at hand, and p
 [report what doesn't work](../../issues).
 
 Fairlead is free, also at work, and its source code is public. It isn't affiliated with mRemoteNG, FreeRDP or Microsoft.
+
+## Use cases
+
+- **Windows and Linux servers together:** RDP and SSH in tabs, or side by side. [Server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- **Servers behind a bastion:** every kind of connection can go through SSH jump servers. [SSH and jump hosts](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- **Network devices:** SSH, Telnet and the admin pages of routers and firewalls. [For network admins](https://fairlead.wristvault.net/network-admin-mac.html)
+- **A homelab:** virtual machines, a NAS and the router in one window, without an account. [Homelab](https://fairlead.wristvault.net/homelab-mac.html)
+- **Moving from mRemoteNG:** folders, inheritance and saved passwords come along. [Migration guide](https://fairlead.wristvault.net/mremoteng.html)
+
+It isn't a monitoring tool, and it has no shared team vault.
 
 ## What it does
 
@@ -33,6 +48,7 @@ Fairlead is free, also at work, and its source code is public. It isn't affiliat
 - RDP: a shared text clipboard, plus sound, microphone, printers and smart cards if you turn them on
 - Automatic backups of your connection list, with a preview before restoring
 - External tools that run before, after or for a connection
+- Wake-on-LAN for connections with a MAC address
 - Themes, accent colors, fonts and terminal colors, changed while you look at them, in light and dark mode
 - A color for each folder, so production never looks like the lab
 - Asks before it sends a saved Telnet or web password without encryption
@@ -57,6 +73,19 @@ All pictures show made-up data. They were drawn by the app itself without the se
 effect that macOS adds, so the app looks a little different on your screen.
 
 ## Common questions
+
+**Is Fairlead a server manager?** Yes, for connecting to servers and keeping them in order. It doesn't monitor
+or configure them.
+
+**Is there a free RDP client for Mac that also does SSH and VNC?** Fairlead does all three in tabs, plus SFTP,
+Telnet and web pages.
+
+**Where are passwords stored?** Only in the macOS login keychain, never in Fairlead's own files or backups.
+
+**Does it support RD Gateway, Kerberos or serial ports?** No. See [Known limits](#known-limits) and
+[which tool fits instead](https://fairlead.wristvault.net/alternatives.html).
+
+**Does it run on Intel Macs, Windows or Linux?** No.
 
 **Is there an mRemoteNG for Mac?** mRemoteNG itself runs only on Windows. Fairlead is a separate Mac
 app that works in a similar way and can import mRemoteNG's connection file.
@@ -276,7 +305,7 @@ pinned, and the script checks the hashes of OpenSSL and FreeRDP.
 | `Sources/Fairlead` | The app, in SwiftUI and AppKit |
 | `Sources/FairleadRDP` | A small C wrapper around FreeRDP, see [docs/rdp.md](docs/rdp.md) |
 | `Sources/FairleadAskpass` | Hands passwords to `ssh` |
-| `Scripts` | Build, tests, packaging, the website and its pictures, a fake RDP server |
+| `Scripts` | Build, tests, packaging, the website (`build-site.py`, `check-site.py`) and its pictures, a fake RDP server |
 | `Tests` | Swift and C tests, fake servers |
 
 `./Scripts/test-app.py` runs the app itself, invisibly, against the fake servers. It is part of `test.sh`.

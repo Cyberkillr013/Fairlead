@@ -1,0 +1,1692 @@
+# Fairlead: the whole website as text
+
+> Fairlead is a free, native macOS remote connection and server manager for RDP, SSH, VNC, Mac screen sharing (ARD), SFTP, Telnet and web pages. It also imports mRemoteNG's confCons.xml. It needs macOS 26 or later and Apple silicon (M1 or later).
+
+Version 0.2.3, 2027-01-01. Short summary: https://fairlead.wristvault.net/llms.txt. Made from the pages of https://fairlead.wristvault.net/, in the same order.
+
+# Fairlead: Mac Server Manager & Free mRemoteNG Alternative
+
+Source: https://fairlead.wristvault.net/
+
+
+## Free server and remote connection manager for Mac
+
+Fairlead is a free remote connection manager for macOS. It keeps RDP, SSH, VNC, SFTP, Telnet and web sessions in folders and tabs, with passwords in the macOS Keychain. Coming from Windows? It is also an mRemoteNG alternative that imports confCons.xml.
+
+Native app for Apple silicon with a Rust core. Version 0.2.3 requires macOS 26 or later.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Manage RDP and SSH sessions in one native Mac app
+
+#### Tabbed RDP and SSH sessions
+
+All your servers in one window, organized in folders. VNC, Mac screen sharing, SFTP, Telnet and web pages open in tabs too. [See every kind](https://fairlead.wristvault.net/features.html#kinds)
+
+#### Inherited folder credentials and settings
+
+Set a username, password or resolution once on a folder, and the connections inside inherit it. Each setting can also be set on its own.
+
+#### macOS Keychain password storage
+
+Passwords are stored in your login keychain, never in Fairlead's own files or backups. [More about security](https://fairlead.wristvault.net/security.html)
+
+#### Drag files from Finder to Windows desktops
+
+Drop files or folders onto a remote desktop to copy them there. Copying goes from your Mac to the server, not back.
+
+### Import mRemoteNG confCons.xml into your Mac
+
+Open `confCons.xml` and see what it holds before anything changes. Folders, inheritance and saved passwords come along, and the passwords move to the macOS Keychain.
+
+[How to migrate from mRemoteNG](https://fairlead.wristvault.net/mremoteng.html)
+
+### A Rust core and no built-in password
+
+#### Core written in Rust
+
+Your connection list, the mRemoteNG import, VNC, Telnet and the server checks run in Rust, a language that prevents many common memory bugs. RDP uses FreeRDP, which is written in C.
+
+#### No built-in password
+
+The macOS Keychain protects your passwords, so Fairlead needs no key of its own. mRemoteNG uses [a default password that's public in its source code](https://github.com/mRemoteNG/mRemoteNG/blob/develop/mRemoteNG/Tree/Root/RootNodeInfo.cs), unless you set a master password.
+
+#### Checks the server first
+
+You see an unknown server's fingerprint before your name or password is sent. If a known server's certificate or key changes, the connection is blocked.
+
+#### Open to inspection
+
+All the code is on [GitHub](https://github.com/Cyberkillr013/Fairlead). Fairlead has no telemetry. It connects to the servers you choose, and once a day asks GitHub for the newest version, unless you turn that off.
+
+### Automatic reconnect with a visible countdown
+
+When a connection drops, your last screen stays, blurred, with the reason on top. Fairlead keeps trying for a minute and shows how long is left. You can change that time or stop it.
+
+### Windows 11 in a tab
+
+A real Windows 11 desktop over RDP. It follows your window as you resize it, and you can drop files onto it. [See what was tested](https://fairlead.wristvault.net/whats-new.html#tested)
+
+### VNC, SFTP, Telnet and web pages too
+
+They open in the same tabs, tested against real Linux servers. This is a Debian desktop over VNC.
+
+### Latest version: 0.2.3
+
+It has a new license: still free, also at work, with public source code. Version 0.2.2 fixed two security problems in web tabs, so update if you have 0.2.0 or 0.2.1. Since 0.2.1, a bar at the top also tells you when there is a new version.
+
+[See what's new, with pictures](https://fairlead.wristvault.net/whats-new.html)
+
+### Customize themes, fonts, and terminal colors in Studio
+
+Change themes, fonts, accent, terminal and folder colors while you look at them, right beside your sessions.
+
+### Compare Fairlead with other Mac remote connection managers
+
+Fairlead is designed for individual developers and sysadmins who want a free Mac app for RDP, SSH and other common protocols, especially when moving from mRemoteNG. Other tools may be a better fit for Microsoft cloud desktops, large protocol catalogs, or shared team vaults.
+
+| Product | Cost and license | RDP and SSH | mRemoteNG migration | Best fit |
+| --- | --- | --- | --- | --- |
+| Fairlead | Free; public source code, PolyForm Shield | Both, in tabs and split views, plus VNC, ARD, SFTP, Telnet, and web | confCons.xml import with folders, inheritance, and saved passwords moved to Keychain | Native workflows on Apple silicon, with passwords in Keychain |
+| MyXterm | Free; Apache 2.0 open source | Both, plus VNC, Telnet, SFTP, FTP, S3, and serial | Lists mRemoteNG among its imports | The same app on Mac, Windows, and Linux; RD Gateway |
+| mRemoteNXT | Free; GPL open source; beta | Both, plus VNC, Telnet, SFTP, and web | Opens and saves confCons.xml directly, with folders, inheritance, and encrypted passwords | Using one mRemoteNG file on both Windows and Mac |
+| mremoteMOS | Free; Apache 2.0 open source | SSH in tabs; RDP through separately installed FreeRDP or Windows App; plus VNC, Telnet, and serial | Opens confCons.xml directly, with inheritance and master passwords, and saves it for Windows | Older Cisco equipment and serial consoles; interface in Spanish |
+| [Royal TSX](https://fairlead.wristvault.net/royal-tsx-alternative.html) | Free edition with 2 open connections; paid editions; proprietary | Both, plus other connection types | mRemoteNG document import supported | Broad multi-protocol and credential management |
+| [Windows App](https://fairlead.wristvault.net/windows-app-alternative.html) | Free; proprietary | RDP and Microsoft cloud desktops; no general SSH manager | No documented confCons.xml import | Remote PCs, Remote Desktop Services, Windows 365, and Azure Virtual Desktop |
+| [Devolutions RDM](https://fairlead.wristvault.net/devolutions-rdm-alternative.html) | Free individual edition; paid team products; proprietary | Both, plus a large protocol catalog | Vendor documents mRemoteNG connection-file import | Broad protocol support, shared vaults, and team administration |
+
+[The full comparison, with Termius, Remmina and mRemoteNG](https://fairlead.wristvault.net/alternatives.html)
+
+Sources: [MyXterm](https://github.com/adramelech/MyXterm), [mRemoteNXT](https://github.com/cremenescu/mRemoteNXT), [mremoteMOS](https://github.com/b0tk/mRemoteMOS), [Royal TSX](https://www.royalapps.com/ts/mac/features) ([mRemoteNG import](https://www.royalapps.com/blog/royal-tsx-3-2-release)), [Microsoft Windows App](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps), and [Devolutions RDM](https://devolutions.net/compare/remote-desktop-manager-vs-mremoteng/).
+
+Comparison based on vendor and project documentation checked in January 2027. Features, editions, and pricing can change.
+
+### Guides for your kind of work
+
+#### [All servers in one app](https://fairlead.wristvault.net/server-manager-mac.html)
+
+Windows, Linux and Mac servers in folders, with one login for a whole group.
+
+#### [SSH and jump hosts](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+
+Tabs, SFTP and servers behind a bastion, without typing ssh -J.
+
+#### [Windows desktops over RDP](https://fairlead.wristvault.net/rdp-client-mac.html)
+
+What works, what doesn't, and how to connect to Windows 11.
+
+#### [Routers, switches, firewalls](https://fairlead.wristvault.net/network-admin-mac.html)
+
+SSH, Telnet and admin pages through an SSH server.
+
+#### [A homelab](https://fairlead.wristvault.net/homelab-mac.html)
+
+Proxmox guests, a NAS, Linux machines and the router in one window.
+
+#### [Coming from Termius or Remmina](https://fairlead.wristvault.net/termius-remmina-mac.html)
+
+What Fairlead adds on a Mac, and what it lacks.
+
+### Download Fairlead 0.2.3 for Apple silicon
+
+For Macs with an M1 or later and macOS 26 or later. Apple hasn't notarized this app, so macOS asks you to allow it the first time. [How the first start works](https://fairlead.wristvault.net/download.html#start)
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### It's an early release
+
+This is version 0.2.3. I use it for my own work environment and it works great so far. It was also tested against Windows 11, macOS and real Linux servers, but not on many different setups, so try it on a lab machine first.
+
+I built it with AI help.
+
+### What's missing for your workflow?
+
+Tell me what you'd need, or what doesn't work. Never post passwords or real server names.
+
+---
+
+# Features: RDP, SSH, VNC, SFTP and more on a Mac | Fairlead
+
+Source: https://fairlead.wristvault.net/features.html
+
+
+## Sessions in tabs or side by side
+
+Open as many sessions as you need, of any kind, and split the window to see two at once.
+
+#### Reconnects for a minute
+
+A dropped session says why and tries again, with a countdown. It never repeats a wrong password over and over, because that could lock your account.
+
+#### Resizes live
+
+The remote desktop changes size while you drag the window. Servers that can't do that get a scaled picture.
+
+#### Goes through jump servers
+
+Reach a server through one or more SSH servers, for every kind of connection. Each one is checked and signed in to separately. [How to set up a jump host](https://fairlead.wristvault.net/ssh-connection-manager-mac.html#jump)
+
+### Eight kinds of connections
+
+| Kind | Encrypted | What you can do |
+| --- | --- | --- |
+| RDP | Yes | Windows desktops, with live resizing, file drops, sound and printers |
+| SSH | Yes | A terminal, with your keys and your own SSH settings |
+| SFTP | Yes | Browse, upload, download, rename and delete, including whole folders |
+| Web (HTTPS) | Yes | The admin pages of routers, firewalls and other devices, in a tab |
+| VNC | No | See and control another screen, or only watch it |
+| ARD | No | See and control another Mac, with its account name and password |
+| Telnet | No | Old switches and routers. Asks before it sends a saved password |
+| Web (HTTP) | No | Pages of devices without HTTPS |
+
+Connections that aren't encrypted have an open lock in the tree and say so in the tab. Going through an SSH server protects most of the way.
+
+SFTP: files and folders on a server.
+
+ARD: another Mac's screen.
+
+More detail: [RDP on a Mac](https://fairlead.wristvault.net/rdp-client-mac.html), [SSH and SFTP](https://fairlead.wristvault.net/ssh-connection-manager-mac.html), and [Telnet and device web pages](https://fairlead.wristvault.net/network-admin-mac.html).
+
+### Web pages of routers and firewalls
+
+Open an admin page in a tab, next to the sessions it belongs to. Your saved password answers the browser's sign-in box, and cookies are gone when you close the tab.
+
+#### The same certificate check
+
+An unknown certificate shows its fingerprint first. If a known one changes, the page is blocked.
+
+#### Through SSH
+
+Reach a page that only your server can see. It loads through the SSH server and can't get around it.
+
+#### Asks before plain text
+
+If a page isn't encrypted, Fairlead asks before it opens it from an HTTPS page, and again before it sends your password.
+
+### Drop a file where it should go
+
+Drag files or folders from Finder onto an open folder or the desktop of the remote computer. Copying in Finder and pressing Command-V works too.
+
+Text copies both ways. With RDP, files go from your Mac to the server, not back. Use an SFTP connection to copy both ways.
+
+### Set it once, on the folder
+
+Username, password, resolution, clipboard and more can come from the folder above. Each setting can be inherited or set on its own.
+
+There's no limit on folders or connections. [How folders share a login](https://fairlead.wristvault.net/server-manager-mac.html#folders). Search finds a server by name or address, and favorites keep the ones you use most together.
+
+### Themes and colors
+
+Click the paintbrush to open the Studio next to your sessions. Pick one of eight themes, or set the accent color, fonts and terminal colors yourself.
+
+#### A color for each folder
+
+It shows in the tree, on the tab and above the session, so production never looks like the lab.
+
+### Also included
+
+#### Automatic backups
+
+Copies of your connection list, without passwords. A preview shows what changes before you restore one.
+
+#### External tools
+
+Run a program before, after or for a connection, such as starting a VPN.
+
+#### Sound, microphone, printers
+
+Also smart cards. Each is off until you turn it on for a connection or folder.
+
+#### Quick connect
+
+Type an IP address or name and press Return, without saving anything.
+
+#### Wake-on-LAN
+
+Add a MAC address to a connection and wake that computer from its menu.
+
+#### Activity log
+
+Shows what connected, failed or dropped, and when.
+
+#### Light and dark
+
+Follows your Mac, with a frosted window you can tint.
+
+#### News about updates
+
+A bar at the top says when there is a new version. Nothing installs by itself, and you can turn it off.
+
+---
+
+# What's new in Fairlead 0.2.3: a new licence
+
+Source: https://fairlead.wristvault.net/whats-new.html
+
+
+## What's new in 0.2.3
+
+A small update with a new licence. Fairlead stays free, also at work, and its source code stays public.
+
+The picture shows a made-up version.
+
+#### A new licence
+
+Fairlead is now under [PolyForm Shield](https://polyformproject.org/licenses/shield/1.0.0) instead of MIT. You may use, read, change and share it. You may not use it for a product that competes with Fairlead, paid or free.
+
+#### Older versions stay MIT
+
+Versions up to 0.2.2 were published under the MIT licence. That doesn't change.
+
+#### Fairlead's own address
+
+What's New and Download in the update bar now open fairlead.wristvault.net directly.
+
+### How to update
+
+Versions 0.2.1 and 0.2.2 tell you by themselves. Version 0.2.0 and older can't, so download this one yourself. Coming from 0.1.2? [Read this first](https://fairlead.wristvault.net/whats-new.html#before).
+
+### 0.2.2: two security fixes for web tabs
+
+31 December 2026
+
+If you open web pages in Fairlead and have 0.2.0 or 0.2.1, please update.
+
+#### Asks before every unencrypted password
+
+On an HTTPS connection, an unencrypted page could get your saved password without a question, if you had chosen to go on to such a page. Now Fairlead looks at the page itself, and always asks.
+
+#### No way around the SSH server
+
+A hostile web page opened through SSH could connect directly to other computers with WebRTC. That could show your public address. WebRTC is now off in those tabs.
+
+#### Nothing selected at launch
+
+Quick connect no longer takes the keyboard when Fairlead opens, so a reopened session gets what you type.
+
+### Which versions are affected
+
+Both problems are in 0.2.0 and 0.2.1, the first versions with web tabs. They came up in a security review of all of Fairlead's code. Nobody has reported that they were used.
+
+[The details](https://github.com/Cyberkillr013/Fairlead/blob/main/SECURITY.md#fixed-problems)
+
+### 0.2.1: real Windows, a real Mac and news about updates
+
+31 December 2026
+
+Tested with real Windows and a real Mac, and it tells you when there is a new version.
+
+#### Windows fits right away
+
+After signing in with a saved password, a Windows desktop could sit in a corner of a black picture until you resized the window. That's fixed.
+
+#### News about updates
+
+A bar at the top says that there is a newer version. Click Download, or the x to hide it until the next one.
+
+#### No more stuck keys
+
+When you switched to another app with Command-Tab, a remote computer could think that Command was still down, so a W closed its window. The same could happen with Control, Option and Shift.
+
+#### A complete activity log
+
+Things that happened quickly, such as trusting a server, could be missing from the log.
+
+#### Nothing left of web pages
+
+A web page opened through SSH left a small file with the server's address on your Mac. That's fixed, and old ones are deleted.
+
+#### SFTP comes back
+
+If the connection drops again while it is coming back, Fairlead keeps trying. A server without SFTP always gets the right message.
+
+#### VoiceOver
+
+VoiceOver can now switch "Inherit" on and off when you edit a connection.
+
+### Tested with real Windows and a real Mac
+
+This version ran against Windows 11 Pro, macOS 27 and six servers on Linux: signing in, typing, copying, resizing, cut connections and changed certificates. It also ran over a slow network that loses packets. Not tested yet: Windows Server and company domains.
+
+[What was tested, in detail](https://github.com/Cyberkillr013/Fairlead#what-it-was-tested-with)
+
+A real Mac's screen in a tab. If a Mac shows only black, [turn Screen Sharing off and on again](https://fairlead.wristvault.net/help.html#black-mac) in its System Settings.
+
+The new bar at the top. The picture shows a made-up version.
+
+### What the update check does
+
+Until now, Fairlead never looked for updates. From this version on, it asks GitHub once a day for the number of the newest version.
+
+Nothing about you, your Mac or your connections is sent. GitHub sees your IP address, as with any website. You can turn it off in Settings, General.
+
+### You decide
+
+Nothing installs by itself. You download the new version and replace the old one.
+
+### 0.2.0: five more kinds of connections
+
+31 December 2026
+
+Fairlead now opens VNC, Mac screen sharing, SFTP, Telnet and web pages, next to RDP and SSH and in the same tabs.
+
+#### VNC
+
+See and control another screen, or only watch it. The picture above is a real Debian desktop.
+
+#### Mac screen sharing
+
+Sign in to another Mac with its account name and password.
+
+#### SFTP
+
+Browse a server's files and copy whole folders both ways. Fairlead asks before it replaces anything.
+
+#### Telnet
+
+For old switches and routers. Types your username, and asks before it sends the password.
+
+#### Web pages
+
+Admin pages of routers and firewalls in a tab, with the same certificate check as RDP.
+
+#### Through SSH, too
+
+Every kind can go through your SSH jump servers.
+
+### Files on a server
+
+Drop files into the window to upload them. A dropped connection comes back to the same folder.
+
+### Tested against real servers
+
+This version ran against OpenSSH, xrdp, TigerVNC, x11vnc, two Telnet servers and nginx on Linux. That turned up two Telnet bugs, both fixed: a stray character after signing in, and another one after Control-C.
+
+[What was tested, in detail](https://github.com/Cyberkillr013/Fairlead#what-it-was-tested-with)
+
+### Before you update from 0.1.2
+
+Version 0.1.2 can't open your connection list once 0.2.0 has saved it. To be able to go back, first copy `connections.json` from `~/Library/Application Support/Fairlead`.
+
+VNC, Mac screen sharing, Telnet and HTTP aren't encrypted. Fairlead marks them with an open lock.
+
+### 0.1.2: the Studio
+
+30 December 2026
+
+Fairlead can now look the way you like. Everything is in the new Studio, a panel beside your sessions, and you see each change right away.
+
+#### Eight themes
+
+Each one has a light and a dark side and brings its own terminal colors.
+
+#### Your own colors and fonts
+
+Change the accent color, the app's font and text size, and the terminal's colors and font.
+
+#### Undo
+
+Take back any change, or go back to the standard look with one click.
+
+#### Save and share
+
+Save your theme, and import or export it as a small file that holds only colors.
+
+#### Always readable
+
+Fairlead adjusts colors that would be hard to read.
+
+#### Safe questions stay the same
+
+Questions about passwords and trust look the same in every theme.
+
+### Light, dark, or both
+
+Themes follow your Mac's light and dark mode, or stay the way you set them.
+
+### A color for each folder
+
+Make production red and the lab green. The color shows in the tree, on the tab and above the session, so you always see where you are.
+
+All pictures show made-up servers. On your Mac the window also has a see-through glass effect.
+
+### 0.1.1
+
+23 December 2026
+
+A new app icon: a locked window wired to your servers.
+
+### 0.1.0
+
+23 December 2026
+
+The first release: RDP and SSH in tabs, folders with inherited settings, mRemoteNG import, passwords in the Keychain, automatic reconnect and backups.
+
+---
+
+# Security: how Fairlead treats passwords and servers
+
+Source: https://fairlead.wristvault.net/security.html
+
+
+## It checks the server first
+
+An unknown server shows its fingerprint before Fairlead sends your name or password. You decide.
+
+If a server you know suddenly shows another certificate or SSH key, the connection is blocked and you see both.
+
+### Passwords stay in the Keychain
+
+#### Not in files
+
+The connection list and its backups contain no passwords. macOS encrypts the Keychain and it stays on this Mac.
+
+#### No built-in password
+
+The Keychain protects your passwords, so Fairlead needs no key of its own. It only knows mRemoteNG's public default password, to read files you import.
+
+#### Core written in Rust
+
+The import, the connection list, VNC, Telnet and the server checks run in Rust, with its unsafe features blocked. RDP uses FreeRDP, which is written in C.
+
+#### Strict by default
+
+RDP needs Network Level Authentication and TLS 1.2 or later. Exceptions are per connection and marked in the tree.
+
+#### Imports aren't trusted
+
+Settings from a file that can run commands stay off until you've looked at them.
+
+#### No telemetry
+
+No account and no usage data. Apart from the update check, Fairlead connects only to the servers you choose.
+
+#### A small update check
+
+Once a day, Fairlead asks GitHub for the number of the newest version. It sends nothing about you, your Mac or your connections, and installs nothing. GitHub sees your IP address. You can turn it off in Settings, General.
+
+### Fixed security problems
+
+Both were in web tabs, in versions 0.2.0 and 0.2.1, and are fixed in 0.2.2. They came up in a security review of the code. Nobody has reported that they were used.
+
+#### A password without a question
+
+After you chose to go on from an HTTPS connection to an unencrypted page, that page could get your saved password. To misuse it, someone had to be able to read or change the network traffic.
+
+#### A way around the SSH server
+
+A hostile page opened through SSH could connect directly to other computers with WebRTC, and so show your public address or send data past the tunnel. It couldn't get at saved passwords.
+
+Fairlead now asks this every time an unencrypted page wants your saved password.
+
+### Good to know
+
+- VNC, Mac screen sharing (ARD), Telnet and HTTP aren't encrypted, and nothing proves who the server is. They have an open lock in the tree, and the tab says so all the time. Fairlead asks before it sends a saved Telnet or HTTP password.
+- A web page can load parts from other servers, as in any browser, except behind an SSH server. WebRTC, which pages use for calls and remote consoles, is off there.
+- If an unencrypted page on an HTTPS connection wants your saved password, Fairlead asks first.
+- Server names and usernames are stored unencrypted on your Mac.
+- The text clipboard is shared with a remote desktop when you click or type in it. You can turn that off for a connection or a folder. Text that a password manager marked as secret isn't shared.
+- A certificate that your Mac already trusts, also one from your company, is accepted without a question.
+- Fairlead isn't notarised by Apple and doesn't run in Apple's app sandbox.
+- Someone who controls your unlocked Mac account can use what you can use.
+
+Found a security problem? [Report it privately on GitHub](https://github.com/Cyberkillr013/Fairlead/security).
+
+### Questions about security
+
+#### Why does Fairlead use the Keychain and not an encrypted file?
+
+An encrypted file needs a password or key that the app has to get from somewhere. macOS already protects the login keychain and unlocks it when you sign in. So Fairlead stores passwords there and keeps none in its own files.
+
+#### Why is there no master password?
+
+Because your Mac account does that job. The login keychain is unlocked with it, and Fairlead has no second vault to lock. Use a strong account password, and lock the screen when you leave.
+
+#### Is mRemoteNG's default password a security risk?
+
+Yes, if you never set a master password. mRemoteNG then uses [a default password from its public source code](https://github.com/mRemoteNG/mRemoteNG/blob/develop/mRemoteNG/Tree/Root/RootNodeInfo.cs), so anyone with your confCons.xml can read the passwords in it.
+
+#### Can I read Fairlead's source code?
+
+Yes, all of it is [on GitHub](https://github.com/Cyberkillr013/Fairlead), and you can build the app yourself. The license is PolyForm Shield 1.0.0, which isn't an open source license in the strict sense: it forbids products that compete with Fairlead.
+
+#### What does Fairlead send over the internet?
+
+One question a day to GitHub, for the number of the newest version. It contains nothing about you, your Mac or your connections, not even your version. GitHub sees your IP address. Everything else goes to the servers you choose, and you can turn the question off.
+
+---
+
+# mRemoteNG on a Mac: import confCons.xml into Fairlead
+
+Source: https://fairlead.wristvault.net/mremoteng.html
+
+
+## Move your mRemoteNG connections to a Mac
+
+Fairlead is a free Mac app that imports mRemoteNG's confCons.xml with folders, inheritance and saved passwords. mRemoteNG itself runs only on Windows. Fairlead works in a similar way, with a tree and tabs. It needs macOS 26 or later and Apple silicon (M1 or later).
+
+### How to import confCons.xml
+
+1. **Find confCons.xml on Windows.** Close mRemoteNG. The file is usually in `%AppData%\mRemoteNG`. Paste that into the address bar of File Explorer.
+2. **Copy the file to your Mac.** Use a USB stick or a network share you trust. The file holds your passwords, so don't send it by email or chat.
+3. **Open it in Fairlead.** Click the import button and choose the file. If it has a master password, Fairlead asks for it.
+4. **Look through the preview.** You see each connection, what would change, and what is skipped, such as Rlogin. Nothing has been saved yet.
+5. **Confirm the import.** Folders and inherited settings are kept. The passwords go to the macOS Keychain.
+6. **Test, then delete the copy.** Open a few connections and check that the login from the folder arrives. Then delete confCons.xml from your Mac, because it still holds your passwords.
+
+If you never set a master password, anyone with the file can read its passwords, because mRemoteNG then uses [a default password that's public in its source code](https://github.com/mRemoteNG/mRemoteNG/blob/develop/mRemoteNG/Tree/Root/RootNodeInfo.cs).
+
+### What comes along
+
+| In mRemoteNG | Imported? | In Fairlead |
+| --- | --- | --- |
+| Folders and inheritance | Yes | Kept, setting by setting |
+| Saved passwords | Yes | Moved to the macOS Keychain |
+| RDP | Yes | Network Level Authentication is turned on if it was off. A connection that uses an RD Gateway won't open |
+| SSH | Yes | SSH 1 becomes SSH 2, because SSH 1 is broken |
+| VNC and ARD | Yes | Marked as not encrypted |
+| Telnet, HTTP | Yes | Marked as not encrypted. Asks before it sends a saved password |
+| HTTPS | Yes | Opens in a tab, with a certificate check |
+| Weaker security settings | No | You can allow an exception yourself |
+| Commands and external tools | Off at first | They stay off until you've checked them |
+| Rlogin and other kinds | No | Skipped, with the reason in the preview |
+| SFTP | Nothing to import | mRemoteNG has no SFTP connections. Add them in Fairlead |
+
+Fairlead isn't affiliated with mRemoteNG.
+
+### After the move
+
+- Put the login on a folder if it was saved on every connection. [How folders share a login](https://fairlead.wristvault.net/server-manager-mac.html#folders).
+- Make Production red and the lab green. [Colors for folders](https://fairlead.wristvault.net/features.html#look).
+- Add SFTP connections for your Linux servers. [SFTP next to the shell](https://fairlead.wristvault.net/ssh-connection-manager-mac.html#sftp).
+- Not sure yet? [Compare other mRemoteNG alternatives for Mac](https://fairlead.wristvault.net/alternatives.html), such as mRemoteNXT, which keeps using confCons.xml itself.
+
+### Questions about the import
+
+#### What happens to saved mRemoteNG passwords when I import them?
+
+Fairlead decrypts them and saves them in the macOS login keychain. They are not written to Fairlead's own connection file or backups. The original confCons.xml stays as it is, so delete the copy on your Mac afterwards.
+
+#### Can I import a file that has a master password?
+
+Yes, if you know the master password. Fairlead asks for it when you open the file. Without it, nobody can read the saved passwords.
+
+#### Which mRemoteNG connections are skipped?
+
+Rlogin and other kinds that Fairlead doesn't support, and connections without a valid address. The preview lists each one with the reason before anything is imported.
+
+#### Can I keep using the same file on Windows and Mac?
+
+Not with Fairlead. It imports confCons.xml once and then keeps its own list, so later changes don't go back. mRemoteNXT opens and saves the file itself and fits better if you work on both systems.
+
+#### Why is mRemoteNG's default password a risk?
+
+If you never set a master password, mRemoteNG encrypts the file with a default password that is [public in its source code](https://github.com/mRemoteNG/mRemoteNG/blob/develop/mRemoteNG/Tree/Root/RootNodeInfo.cs). Anyone who gets the file can read the passwords in it.
+
+---
+
+# Download Fairlead for Mac (Apple silicon, macOS 26)
+
+Source: https://fairlead.wristvault.net/download.html
+
+
+## Download Fairlead 0.2.3 for Mac
+
+Fairlead is free, also at work. It needs a Mac with Apple silicon (M1 or later) and macOS 26 or later. There is no version for Intel Macs, Windows or Linux.
+
+Open the file and drag Fairlead to Applications.
+
+Early release. Keep your old tool at hand, and tell us what doesn't work.
+
+### macOS blocks it the first time
+
+Apple hasn't checked ("notarised") this app, so macOS asks you to decide. If you trust the download:
+
+1. Open Fairlead. Close the warning without moving the app to the Trash.
+2. Open System Settings, then Privacy & Security, and scroll down to Security.
+3. Click **Open Anyway** next to Fairlead.
+4. Confirm with your password or Touch ID.
+
+Once per version. Leave Gatekeeper, the macOS feature behind this, turned on.
+
+### Check the file
+
+1. Download `SHA256SUMS` from [the same release](https://github.com/Cyberkillr013/Fairlead/releases/latest) into your Downloads folder.
+2. Open Terminal and run the two lines below.
+3. It must say OK after the file name. If it doesn't, delete the file and don't open it.
+
+```
+cd ~/Downloads
+shasum -a 256 --ignore-missing -c SHA256SUMS
+```
+
+You can also [build it yourself](https://github.com/Cyberkillr013/Fairlead#build-it-yourself).
+
+---
+
+# Questions and known limits | Fairlead for Mac
+
+Source: https://fairlead.wristvault.net/help.html
+
+
+## Questions and answers
+
+What Fairlead is and does, [what it can't do yet](https://fairlead.wristvault.net/help.html#limits), and [how to report a problem](https://fairlead.wristvault.net/help.html#report).
+
+### Fairlead FAQ
+
+Answers apply to Fairlead 0.2.3.
+
+#### What is Fairlead?
+
+Fairlead is a free remote connection manager for macOS, with public source code. It organizes RDP, SSH, SFTP, VNC, Telnet and web sessions in folders and tabs, stores passwords in macOS Keychain, and imports mRemoteNG confCons.xml files. The native interface uses SwiftUI and AppKit, with a Rust core and FreeRDP.
+
+#### Is Fairlead a server manager for Mac?
+
+Yes, for connecting to servers. Fairlead keeps Windows, Linux and Mac servers in folders and opens their sessions in tabs. It doesn't monitor servers, install updates on them or manage their users.
+
+[What Fairlead does as a server manager](https://fairlead.wristvault.net/server-manager-mac.html).
+
+#### Is there an mRemoteNG for Mac?
+
+No, mRemoteNG itself runs only on Windows. Fairlead is a separate Mac app that works in a similar way: a tree of folders and connections, sessions in tabs, and settings inherited from folders. It imports mRemoteNG's confCons.xml, but isn't affiliated with mRemoteNG.
+
+#### What is a good mRemoteNG alternative for Mac?
+
+Fairlead is designed for Mac users who want a free mRemoteNG alternative for RDP, SSH, VNC, SFTP, Telnet and web pages. It imports confCons.xml, preserves folders and saved passwords, and supports inherited folder credentials. Royal TSX or Devolutions RDM may be a better fit when you need even more protocols or shared team vaults; Windows App focuses on RDP and Microsoft cloud desktops.
+
+#### Can Fairlead import confCons.xml with saved passwords?
+
+Yes. Fairlead previews an mRemoteNG confCons.xml file before importing its folders, inherited settings, saved passwords, and RDP, SSH, VNC, ARD, Telnet and web connections. If the file has a master password, you must provide it. Imported passwords are stored in macOS Keychain. Unsupported connection types and weaker security settings are identified during import.
+
+[See the complete mRemoteNG migration guide](https://fairlead.wristvault.net/mremoteng.html).
+
+#### Is Fairlead free and open source?
+
+It is free, also at work, without limits on folders or connections. It requires no account and contains no telemetry. It isn't open source in the strict sense, but the source code is public on GitHub.
+
+You may read, use, change and share the code under the [PolyForm Shield license](https://polyformproject.org/licenses/shield/1.0.0). You may not use it for a product that competes with Fairlead, paid or free. Versions up to 0.2.2 were published under the MIT license and stay under it.
+
+#### Can I use Fairlead at work?
+
+Yes, for free and without a license per person. The PolyForm Shield license forbids only one thing that matters here: using Fairlead's code for a product that competes with it. Connecting to your company's servers is fine.
+
+#### Where does Fairlead store passwords?
+
+Fairlead stores connection passwords in the macOS login keychain. Passwords are not written to Fairlead's connection files or backups and are not synchronized to iCloud. Connection files still contain server names and usernames, so they should be protected as sensitive inventory information.
+
+#### Which Macs can run Fairlead?
+
+Fairlead 0.2.3 requires macOS 26 or later and an Apple silicon Mac with an M1 or newer processor. It does not support Intel Macs, Windows, or Linux.
+
+#### Which protocols and enterprise RDP features does Fairlead support?
+
+Fairlead supports RDP, SSH, SFTP, VNC, Apple Remote Desktop screen sharing, Telnet, HTTPS and HTTP, all of them also through SSH jump servers. It does not currently support encrypted VNC variants, Rlogin, serial ports, RD Gateway, Remote Credential Guard, Kerberos sign-in, or server farms behind a connection broker. These limits should be checked before migrating a production environment.
+
+#### Does Fairlead support RD Gateway, Kerberos or a connection broker?
+
+No. Fairlead has no RD Gateway, Kerberos sign-in, Remote Credential Guard or connection broker support, and refuses such connections. Microsoft's Windows App is free and supports RD Gateway and Remote Desktop Services.
+
+#### Can a team share one vault of connections?
+
+No. Fairlead is made for one person. Connections are in a local file and passwords in that person's Keychain. For a shared vault, look at Devolutions RDM or Royal TSX.
+
+#### Does Fairlead support serial console cables or Rlogin?
+
+No, neither. On a Mac, mremoteMOS, MyXterm and SecureCRT support serial connections.
+
+#### Can I drag files from a Windows session back to my Mac?
+
+No. Over RDP, files go from the Mac to the remote computer only. To copy in both directions, use an SFTP connection, if the computer has an SSH server.
+
+#### Is Fairlead a remote support tool like TeamViewer or AnyDesk?
+
+No. Fairlead connects to computers that your Mac can reach over your network, a VPN or an SSH server. It has no relay service and no program to install on the other computer.
+
+#### Why does macOS block Fairlead the first time?
+
+Apple hasn't notarized Fairlead, so macOS asks you to decide. Open the app once and close the warning. Then open System Settings, Privacy & Security, and click Open Anyway. You do this once per version.
+
+[The first start, step by step](https://fairlead.wristvault.net/download.html#start).
+
+#### Is Fairlead ready for production use?
+
+Fairlead 0.2.3 is an early release. It was tested against Windows 11, macOS 27 and Linux servers, but not across many real-world configurations, such as Windows Server or company domains. Test it against non-production servers first and keep your existing client available. The app is also unsigned with a paid Apple Developer certificate and is not notarized, so macOS requires an explicit Open Anyway exception during installation.
+
+#### Are VNC, Telnet and web connections encrypted?
+
+HTTPS is. VNC, Mac screen sharing (ARD), Telnet and HTTP are not, because these protocols have no encryption that Fairlead supports. Fairlead marks them with an open lock and asks before it sends a saved Telnet or HTTP password. Since version 0.2.2 it also asks when an HTTPS connection leads to an unencrypted page that wants the password. To protect most of the way, go through an SSH server near the target.
+
+#### Can I open the web page of a router or firewall through SSH?
+
+Yes. Add an HTTPS or HTTP connection and choose your SSH server under Connect through. The page then opens in a tab and loads through that server. It can only load what is on the same server and port, and WebRTC is off, so nothing goes around the SSH server. Remote consoles that need WebRTC don't work there.
+
+#### Which versions have known security problems?
+
+Versions 0.2.0 and 0.2.1 have two problems in web tabs, both fixed in 0.2.2. An unencrypted page on an HTTPS connection could get a saved password without a question, and a hostile page opened through SSH could connect directly with WebRTC. If you open web pages in Fairlead, update. [More about both](https://fairlead.wristvault.net/security.html#fixed).
+
+#### Can I go back to an older version of Fairlead?
+
+Version 0.1.2 and older can't open your connection list once version 0.2.0 or later has saved it. To be able to go back, copy ~/Library/Application Support/Fairlead/connections.json before you update.
+
+#### Why do I see only a black screen?
+
+If it is another Mac's screen: on that Mac, open System Settings, General, Sharing, and turn Screen Sharing off and on again. macOS sends a black picture when Screen Sharing was turned on by a command instead of there.
+
+If it is a Windows desktop over RDP: update Fairlead. In version 0.2.0 and older, the desktop could sit in a corner of a black picture until you resized the window.
+
+#### Why does Windows 11 end my RDP session after 30 seconds?
+
+If it ends after about half a minute, someone else is probably signed in. Windows 11 lets in one person at a time. If someone is signed in at the computer itself, Windows asks them first, and ends your session if they don't answer within those 30 seconds. Sign them out, or connect with the same account.
+
+#### Can I use an IP address instead of a name?
+
+Yes. Fill in a name, an IP address, or both. With both, Fairlead connects to the address and shows the name.
+
+#### How do updates work?
+
+Once a day, Fairlead asks GitHub for the number of the newest version. If there is a newer one, a bar at the top of the window says so. You download it and replace the old app; nothing installs by itself. You can also choose Check for Updates in the Fairlead menu, or turn the daily check off in Settings, General.
+
+Version 0.2.0 and older can't tell you about new versions. If you have one of these, [update once by hand](https://fairlead.wristvault.net/download.html).
+
+#### What does the update check send?
+
+Only the question for the newest version. Nothing about you, your Mac or your connections is sent, not even which version you have. GitHub sees your IP address, as with any website.
+
+### What it can't do yet
+
+- RD Gateway, Remote Credential Guard, Kerberos sign-in and server farms behind a connection broker. Fairlead refuses these rather than connecting in a weaker way.
+- Accounts that forbid NTLM, such as members of "Protected Users", can't sign in over RDP.
+- Copying files from a remote desktop to the Mac, or dropping files onto an SSH session. Use an SFTP connection for that.
+- Encrypted VNC, such as VeNCrypt or RealVNC's own, and Apple's encrypted screen sharing.
+- Rlogin, raw connections and serial ports. Filling in sign-in forms on web pages.
+- xrdp on Linux has no Network Level Authentication, so Fairlead refuses it until you allow that for the connection.
+
+### Something doesn't work?
+
+Tell us what you did, what happened and which version you have. Never post passwords, real server names or your `confCons.xml`.
+
+---
+
+# Server Manager for Mac: RDP, SSH and VNC in One App | Fairlead
+
+Source: https://fairlead.wristvault.net/server-manager-mac.html
+
+
+## A free server manager for Mac
+
+Fairlead is a free server connection manager for Mac. It keeps your Windows, Linux and Mac servers in one tree of folders and opens RDP, SSH, VNC, SFTP, Telnet and web sessions in tabs. Passwords stay in the macOS Keychain. Fairlead needs macOS 26 or later and Apple silicon (M1 or later).
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### What a server manager has to do, and how Fairlead does it
+
+Most people who look for a server manager want the same few things: find a server quickly, sign in without typing a password, and not mix up production and the lab.
+
+| Task | In Fairlead |
+| --- | --- |
+| Keep all servers in one place | A tree of folders on the left, sessions in tabs on the right. No limit on folders or connections |
+| Manage Windows and Linux together | RDP and SSH side by side in one window, plus VNC, Mac screen sharing (ARD), SFTP, Telnet, HTTPS and HTTP |
+| Share a login across many servers | Set the username and password once on a folder. Every connection inside takes them over |
+| Make one exception | Each setting can be inherited or set on its own, one by one |
+| Keep passwords safe | Only in the macOS login keychain, never in Fairlead's own files or backups |
+| Reach servers behind a bastion | Connect through one or more SSH servers, for every kind of connection |
+| Tell production from the lab | A color for each folder, shown in the tree, on the tab and above the session |
+| Open a one-off address | Quick connect: type a name or IP address and press Return. Nothing is saved |
+| Survive a dropped connection | Fairlead tries again for a minute, which you can change, and shows a countdown |
+| Undo a mistake | Automatic backups of the connection list, with a preview before you restore one |
+
+### Set a login once for a whole group of servers
+
+Put servers that belong together in a folder and fill in the username, password, resolution or jump server there. New connections in that folder need only a name or address. If one server is different, switch off inheritance for that single setting and the rest still comes from the folder.
+
+Folders can sit inside folders, so a Production folder can hold one for Windows and one for Linux, each with its own login. Search finds a server by name or address, and favorites keep the ones you use most together.
+
+### Windows desktops and Linux servers in the same window
+
+A Windows desktop opens over RDP in one tab and a Linux shell over SSH in the next. You can split the window to see two sessions at once. Files go to a Linux server over SFTP, in both directions, and from Finder onto a Windows desktop by dropping them there.
+
+More about each kind: [RDP on a Mac](https://fairlead.wristvault.net/rdp-client-mac.html), [SSH connections and jump hosts](https://fairlead.wristvault.net/ssh-connection-manager-mac.html), and [Telnet and the admin pages of network devices](https://fairlead.wristvault.net/network-admin-mac.html).
+
+### No account, no cloud, no subscription
+
+Your server list is a file on your Mac. Fairlead has no account, no telemetry and no sync. Once a day it asks GitHub for the number of the newest version, and you can turn that off. It is free, also at work, without a paid edition. The interface is built with SwiftUI and AppKit for Apple silicon, not with Electron and not through Rosetta.
+
+The list does contain server names and usernames, unencrypted. Treat it like any other inventory of your network.
+
+### When to choose something else
+
+Fairlead connects you to servers. It doesn't watch them or change them for you.
+
+- **Monitoring, alerts or patching:** use a monitoring or RMM product. Fairlead shows no CPU load, uptime or disk space.
+- **A shared vault for a team:** [Devolutions RDM](https://devolutions.net/remote-desktop-manager/) has shared vaults and user roles in its paid Team edition. Fairlead is made for one person. [Compare the two](https://fairlead.wristvault.net/devolutions-rdm-alternative.html).
+- **RD Gateway, Kerberos sign-in or a connection broker:** Fairlead supports none of these. Look at [Windows App](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps) or [Devolutions RDM](https://devolutions.net/remote-desktop-manager/).
+- **An Intel Mac, Windows or Linux:** Fairlead runs on none of them. [MyXterm](https://github.com/adramelech/MyXterm) is free and runs on all three systems.
+- Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+### Questions and answers
+
+#### What is the best free server manager for Mac?
+
+It depends on your servers. Fairlead is a good fit if you have an Apple silicon Mac and want RDP, SSH, VNC, SFTP and Telnet in one native app with Keychain passwords. MyXterm also runs on Windows and Linux and supports RD Gateway. Devolutions RDM Solo covers the most protocols. [The full comparison](https://fairlead.wristvault.net/alternatives.html) lists the differences.
+
+#### How do I manage dozens of Windows and Linux servers from a MacBook?
+
+Sort them into folders by customer, site or purpose, and put the shared username and password on the folder. In Fairlead each connection then needs only a name or address. Search finds a server as you type, and each session opens in its own tab.
+
+#### How do I save server logins securely on a Mac?
+
+Use an app that stores them in the macOS Keychain, which macOS encrypts. Fairlead saves every connection password there and never in its own files or backups. Passwords stay on that Mac and aren't synchronized to iCloud.
+
+#### Is there a simpler alternative to Devolutions Remote Desktop Manager for one person?
+
+Yes. Fairlead is a smaller app for one person on a Mac: folders, tabs, eight kinds of connections and Keychain passwords. Devolutions RDM Solo is also free and supports far more protocols, but is a bigger program to learn.
+
+#### Does Fairlead monitor servers?
+
+No. Fairlead opens and organizes remote sessions. It has no monitoring, alerts, patching or automatic configuration, so use it next to your monitoring tool.
+
+### Read next
+
+- [An SSH connection manager for Mac](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [Your whole homelab in one Mac window](https://fairlead.wristvault.net/homelab-mac.html)
+- [Manage network devices from a Mac](https://fairlead.wristvault.net/network-admin-mac.html)
+- [Remote connection managers for Mac, compared](https://fairlead.wristvault.net/alternatives.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# SSH Connection Manager for Mac with Tabs, SFTP, Jump Hosts
+
+Source: https://fairlead.wristvault.net/ssh-connection-manager-mac.html
+
+
+## An SSH connection manager for Mac
+
+Fairlead is a free SSH connection manager for Mac with a tree of hosts, tabs, Keychain passwords, SFTP and jump servers. It uses the ssh that comes with macOS, with your own keys and settings, and opens RDP and VNC in the same window. It needs macOS 26 and Apple silicon.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### What it adds to ssh in Terminal
+
+Terminal and `~/.ssh/config` work well for a handful of hosts. A connection manager helps when there are many, when several share a login, or when some of them aren't SSH at all.
+
+| You want to | In Fairlead |
+| --- | --- |
+| Find a host | A tree with folders, favorites and search by name or address |
+| Use your keys | Works with the macOS `ssh`, your keys and `~/.ssh/config` |
+| Save a password | In the macOS Keychain, on the connection or on its folder |
+| Copy files | An SFTP connection: upload, download, rename and delete, including whole folders |
+| Go through a bastion | Choose an SSH server under Connect through. Several in a row work too |
+| Know the server is real | An unknown host key shows its fingerprint before you sign in. A changed key blocks the connection |
+| Connect once | Quick connect accepts `host` or `user@host` and saves nothing |
+| Start something first | An external tool can run before, after or for a connection, such as a VPN |
+
+### Jump hosts without typing ssh -J
+
+In Terminal, `ssh -J bastion server` reaches one SSH server behind another. For a Windows desktop or a web page behind the same bastion you would also need a port forward, and a free local port for each.
+
+In Fairlead, a jump host is a setting. To reach a server behind a bastion:
+
+1. Add the bastion as an SSH connection and check that it works.
+2. Add the server behind it, with the address that the bastion would use.
+3. Under Connect through, choose the bastion. Set it on a folder to use it for everything inside.
+4. Open the connection. Fairlead checks and signs in to each server separately.
+
+This works for every kind of connection: SSH, SFTP, RDP, VNC, Mac screen sharing, Telnet, HTTPS and HTTP. It is also the way to [open a router's admin page through SSH](https://fairlead.wristvault.net/network-admin-mac.html#web).
+
+### SFTP next to the shell
+
+Add an SFTP connection for the same server to browse its files in a tab. Files and whole folders copy both ways, and Fairlead asks before it replaces anything. If the connection drops, it comes back to the same folder.
+
+Files can't be dropped onto an SSH terminal, files can't be edited in place, and links inside folders are skipped. On a slow network that loses packets, many small files copy slowly.
+
+### When a terminal or another client is better
+
+| Tool | Choose it when |
+| --- | --- |
+| Terminal or iTerm2 | You only use SSH, have few hosts, or live in scripts and `tmux`. Both are full terminal programs |
+| [Termius](https://termius.com/pricing) | You want the same hosts on your phone, Windows and Linux. Sync is part of the paid Pro plan. It has no RDP or VNC in its list of protocols |
+| [SecureCRT](https://www.vandyke.com/products/securecrt/index.html) | You need serial ports, many terminal emulations or Python scripts inside the terminal. It is a paid program |
+| [MyXterm](https://github.com/adramelech/MyXterm) | You want deeper terminal features, or the same free app on Windows and Linux |
+| Fairlead | You have RDP, VNC or web pages next to SSH, want folder settings that connections inherit, and use one Apple silicon Mac |
+
+Checked in January 2027. Fairlead has no serial ports, no Rlogin and no sync between devices. Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+### Questions and answers
+
+#### What is a good free SSH client for Mac that also does RDP, VNC and SFTP?
+
+Fairlead opens SSH, RDP, VNC and SFTP in tabs of one window and is free, also at work. It needs an Apple silicon Mac with macOS 26 or later. MyXterm is another free app that covers these protocols and also runs on Windows and Linux.
+
+#### How do I use an SSH jump host on a Mac without ssh -J?
+
+In Fairlead, add the jump host as an SSH connection, then choose it under Connect through on the server behind it. Fairlead opens the route for you. You can set it on a folder, and use several jump servers in a row.
+
+#### Can I use a bastion for RDP, VNC or web pages, and not only for SSH?
+
+Yes. In Fairlead, RDP, VNC, Mac screen sharing, SFTP, Telnet, HTTPS and HTTP connections can all go through an SSH server. You don't have to set up local port forwarding yourself.
+
+#### Does Fairlead use my SSH keys and ~/.ssh/config?
+
+Yes. Fairlead runs the ssh that comes with macOS, with your keys and your settings. The config file can't turn off Fairlead's check of the server's host key.
+
+#### What happens if a server's SSH key changes?
+
+Fairlead blocks the connection and shows you both keys. That can mean the server was reinstalled, or that someone is in between. Nothing is sent until you have decided.
+
+#### Is Fairlead a SecureCRT alternative for Mac?
+
+Only in part. Fairlead organizes SSH and Telnet sessions with other kinds of connections, but it isn't a scriptable terminal emulator and has no serial ports. If you depend on those, stay with SecureCRT.
+
+### Read next
+
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [Manage network devices from a Mac](https://fairlead.wristvault.net/network-admin-mac.html)
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [Termius and Remmina alternatives for Mac](https://fairlead.wristvault.net/termius-remmina-mac.html)
+- [How Fairlead treats passwords and servers](https://fairlead.wristvault.net/security.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Free RDP Client for Mac with Tabs and Folders | Fairlead
+
+Source: https://fairlead.wristvault.net/rdp-client-mac.html
+
+
+## A free RDP client for Mac, with tabs
+
+Fairlead is a free RDP client and connection manager for Mac. It opens several Windows desktops in tabs, saves passwords in the macOS Keychain, resizes with the window and reconnects after a drop. SSH and VNC open in the same app. Fairlead needs macOS 26 or later and Apple silicon (M1 or later).
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Several Windows computers at once
+
+Each desktop opens in its own tab, or two side by side. The remote desktop changes its size while you drag the window, and servers that can't do that get a scaled picture. There is no limit on saved connections or open tabs, and no paid edition.
+
+RDP is built on FreeRDP, the open source library that other remote desktop programs use too. Fairlead puts a native Mac interface around it, so you don't need Homebrew or the command line.
+
+### What works over RDP, and what doesn't
+
+| Feature | Supported? | Notes |
+| --- | --- | --- |
+| Network Level Authentication (NLA) | Yes | Required by default, together with TLS 1.2 or later. Tested with Windows 11 Pro |
+| Live resizing | Yes | Follows the window |
+| Text clipboard | Yes | Both ways. Can be turned off. Pictures aren't copied |
+| Files from Mac to Windows | Yes | Drop them from Finder, or copy them and press ⌘V |
+| Files from Windows to Mac | No | Use an [SFTP connection](https://fairlead.wristvault.net/ssh-connection-manager-mac.html#sftp) if the computer has an SSH server |
+| Sound, microphone, printers, smart cards | Yes | Each is off until you turn it on for a connection or folder |
+| Through an SSH jump host | Yes | One or several SSH servers |
+| RD Gateway | No | Use Windows App |
+| Kerberos sign-in | No | Accounts that forbid NTLM, such as members of "Protected Users", can't sign in |
+| Remote Credential Guard | No |  |
+| Connection broker, Remote Desktop Services farms | No | Use Windows App |
+| Azure Virtual Desktop, Windows 365 | No | Use Windows App |
+
+Where something isn't supported, Fairlead refuses the connection instead of making it in a weaker way.
+
+### Connect from a Mac to Windows 11
+
+1. On the Windows computer, open Settings, System, Remote Desktop, and turn it on. This needs Windows 11 Pro, Enterprise or Education.
+2. In Fairlead, add an RDP connection with the computer's name or IP address.
+3. Fill in the Windows username and password. The password goes to the Keychain.
+4. Open the connection. The first time, Fairlead shows the computer's certificate fingerprint before it sends anything. Compare it if you can, then trust it.
+
+NLA stays on, so Windows checks who you are before it shows a desktop. Windows 11 lets in one person at a time: if someone is signed in at the computer itself, [your session can end after 30 seconds](https://fairlead.wristvault.net/help.html#windows-signed-out).
+
+### When the connection drops
+
+Your last screen stays, blurred, with the reason on top. Fairlead tries again for a minute and counts down. You can change that time, stop it, or try at once. It never repeats a wrong password over and over, because that could lock your account.
+
+### When to choose something else
+
+[Windows App](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps) from Microsoft is free and the better choice for Azure Virtual Desktop, Windows 365, RD Gateway and Remote Desktop Services. [See how the two compare](https://fairlead.wristvault.net/windows-app-alternative.html). [MyXterm](https://github.com/adramelech/MyXterm) supports RD Gateway and more than one monitor, and [Devolutions RDM](https://devolutions.net/remote-desktop-manager/) covers company setups.
+
+Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+### Questions and answers
+
+#### What is the best free RDP client for Mac?
+
+For Microsoft cloud desktops and RD Gateway, it is Microsoft's own Windows App. If you connect straight to Windows computers and also use SSH or VNC, Fairlead keeps all of them in one window, with folders and shared logins. Both are free.
+
+#### Which Mac RDP client saves passwords in the macOS Keychain?
+
+Fairlead does. It stores each RDP password in your login keychain and never in its own connection files or backups. You can save a password on a folder, and the connections inside use it.
+
+#### How do I copy files from a Mac to a Windows desktop over RDP?
+
+Drag files or folders from Finder onto an open folder or the desktop in the Fairlead tab. You can also copy them in Finder and press Command-V in the session. This goes from the Mac to Windows only, not back.
+
+#### How do I get sound, a microphone, printers or smart cards over RDP on a Mac?
+
+In Fairlead, turn them on in the settings of the connection or its folder. Each one is off by default, so a server gets access only to what you choose.
+
+#### Why is my RDP screen black on a Mac?
+
+In Fairlead 0.2.0 and older, a Windows desktop could sit in a corner of a black picture until you resized the window. Version 0.2.1 fixed that, so update first. If the black picture is another Mac's screen, [turn Screen Sharing off and on again there](https://fairlead.wristvault.net/help.html#black-mac).
+
+#### Is there a native Mac app for FreeRDP?
+
+Yes, Fairlead is one. It has FreeRDP built in and shows its sessions in a native SwiftUI and AppKit window. FreeRDP itself is a library with command-line clients. mRemoteNXT and Royal TSX also use it for RDP.
+
+### Read next
+
+- [A Windows App alternative that also does SSH](https://fairlead.wristvault.net/windows-app-alternative.html)
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [An SSH connection manager for Mac](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- [Move from mRemoteNG to a Mac](https://fairlead.wristvault.net/mremoteng.html)
+- [Questions and known limits](https://fairlead.wristvault.net/help.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# SSH, Telnet and Router Web Pages on a Mac | Fairlead
+
+Source: https://fairlead.wristvault.net/network-admin-mac.html
+
+
+## Manage network devices from a Mac
+
+Fairlead is a free Mac app that puts SSH, Telnet, SFTP and the web pages of routers and firewalls in tabs of one window. All of them can go through an SSH jump host, without port forwarding by hand. Fairlead has no serial console. It needs macOS 26 and Apple silicon (M1 or later).
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Open a router's web page through an SSH jump host
+
+The admin page of a firewall is often reachable only from inside. Normally you would forward a local port with `ssh -L` and open `https://localhost:8443`, with a certificate warning each time. In Fairlead:
+
+1. Add the jump host as an SSH connection.
+2. Add an HTTPS connection with the device's own address, such as `192.0.2.1`.
+3. Under Connect through, choose the jump host.
+4. Open it. The page loads in a tab, through the SSH server. An unknown certificate shows its fingerprint first.
+
+Fairlead remembers the certificate you trusted. If it changes later, the page is blocked. Your saved password answers the browser's sign-in box, but Fairlead doesn't fill in forms on a page.
+
+Behind an SSH server, a page can load only what is on the same server and port, and WebRTC is off. That keeps the page from going around the tunnel. It also means that remote consoles that need WebRTC don't work there.
+
+### Telnet on a modern Mac
+
+macOS no longer comes with a `telnet` command. Fairlead has its own Telnet client, written in Rust, for old switches and routers that speak nothing else. It types your username and offers the saved password.
+
+**Telnet and HTTP aren't encrypted.** Anyone on the way can read what you type, including passwords. Fairlead marks these connections with an open lock and asks before it sends a saved password. Going through an SSH server close to the device protects most of the way, but not the last part.
+
+### What fits which device
+
+| You need | Use | Encrypted | Through a jump host |
+| --- | --- | --- | --- |
+| A command line on newer devices | SSH | Yes | Yes |
+| A command line on old devices | Telnet | No | Yes |
+| The admin page of a firewall or router | HTTPS | Yes | Yes |
+| A page without HTTPS | HTTP | No | Yes |
+| Files on a device or server with SFTP | SFTP | Yes | Yes |
+| A management PC with Windows | RDP | Yes | Yes |
+| A serial console cable | Not supported |  |  |
+
+### Hundreds of devices without hundreds of passwords
+
+Make a folder for each site and set the username, password and jump host there. Every device inside takes them over. Give production a red folder and the lab a green one: the color shows in the tree, on the tab and as a line above the session, so you see where you are before you type.
+
+### When to choose something else
+
+- **Serial console cables:** Fairlead can't open serial ports. [mremoteMOS](https://github.com/b0tk/mRemoteMOS), [MyXterm](https://github.com/adramelech/MyXterm) and [SecureCRT](https://www.vandyke.com/products/securecrt/index.html) can.
+- **Old Cisco devices with outdated SSH:** [mremoteMOS](https://github.com/b0tk/mRemoteMOS) has a setting for their old encryption and can send commands after sign-in. Its interface is in Spanish.
+- **Configuration backups or changes on many devices:** use an automation tool such as Ansible.
+- **Rlogin and raw connections:** not supported.
+- **Proven on real hardware:** Telnet was tested against GNU inetutils and web pages against nginx, both on Linux. Real switches and firewalls haven't been tested yet, so try one that doesn't matter first.
+
+Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it.
+
+### Questions and answers
+
+#### How do I open a router's admin page through an SSH tunnel on a Mac?
+
+In Fairlead, add an HTTPS connection with the router's address and choose your SSH server under Connect through. The page opens in a tab and loads through that server. You don't need ssh -L or a browser proxy.
+
+#### How do I use Telnet on macOS now that the command is gone?
+
+Install an app with its own Telnet client. Fairlead has one and opens Telnet sessions in tabs next to SSH. Telnet sends everything unencrypted, so use SSH where the device allows it, or go through an SSH server near the device.
+
+#### Can Fairlead use a USB serial console cable?
+
+No. Fairlead has no serial port support. mremoteMOS, MyXterm and SecureCRT support serial connections on a Mac.
+
+#### How do I avoid typing a command on the wrong device?
+
+Give each folder a color, such as red for production and green for the lab. Fairlead shows it in the tree, on the tab and as a line above the open session.
+
+#### What does Fairlead do with a self-signed certificate?
+
+It shows the certificate's fingerprint and asks you before it loads the page or sends a password. Once you trust it, Fairlead remembers it, and blocks the page if the certificate changes.
+
+### Read next
+
+- [An SSH connection manager for Mac](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [How Fairlead treats passwords and servers](https://fairlead.wristvault.net/security.html)
+- [Your whole homelab in one Mac window](https://fairlead.wristvault.net/homelab-mac.html)
+- [All features](https://fairlead.wristvault.net/features.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Manage a Homelab from a Mac: RDP, SSH, VNC | Fairlead
+
+Source: https://fairlead.wristvault.net/homelab-mac.html
+
+
+## Your whole homelab in one Mac window
+
+Fairlead is a free Mac app for a homelab. It opens Linux machines over SSH, virtual machines over RDP or VNC, NAS files over SFTP and web pages in tabs of one window. There is no account and no cloud. Fairlead needs macOS 26 or later and a Mac with M1 or later.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### What to use for what
+
+| In your homelab | Connect with | Notes |
+| --- | --- | --- |
+| Linux server or Raspberry Pi | SSH, and SFTP for files | With your keys from `~/.ssh` |
+| Windows virtual machine | RDP | Tested with Windows 11 Pro |
+| Linux desktop | VNC, or RDP with xrdp | VNC isn't encrypted. xrdp has no Network Level Authentication, so you must allow that for the connection |
+| Another Mac, such as a Mac mini | ARD (screen sharing) | Sign in with that Mac's account. Not encrypted |
+| Proxmox or ESXi web interface | HTTPS | You sign in on the page yourself |
+| NAS | HTTPS for settings, SFTP for files | If SFTP is turned on there |
+| Router, switch or access point | HTTPS, SSH or Telnet | Telnet and HTTP ask before sending a saved password |
+
+### Proxmox and other hypervisors
+
+Fairlead connects to the virtual machines themselves and can show the hypervisor's web page in a tab. It doesn't talk to the Proxmox or ESXi interface for programs, so it can't list, start or stop virtual machines. Add each machine you use as a connection.
+
+If you want that list in your app, [MyXterm](https://github.com/adramelech/MyXterm) and [Royal TSX](https://www.royalapps.com/ts/mac/features) have Proxmox features. Consoles on a web page that need WebRTC don't work when the page is opened through an SSH server.
+
+### A setup that stays tidy
+
+1. Make one folder for the homelab and set the username you use everywhere. Each connection inside takes it over.
+2. Add the machines. You can give each a name and an IP address, so it works without local DNS.
+3. Pick a folder color, so you never mix up the lab and the servers from work.
+4. For access from outside, use your VPN, or go through one SSH server at home under Connect through.
+5. Add the MAC address of machines that sleep. You can then wake them from the menu of the connection.
+6. Leave automatic backups on. They hold the connection list without passwords.
+
+### Nothing leaves your Mac
+
+Your list of machines is a local file and the passwords are in the macOS Keychain. There is no telemetry, and the daily question for a new version can be turned off. [More about security](https://fairlead.wristvault.net/security.html)
+
+### When to choose something else
+
+- **From your phone or Windows PC:** Fairlead runs only on Apple silicon Macs and doesn't sync.
+- **Over the internet without a VPN:** Fairlead has no relay service. The machine must be reachable over your network, a VPN or an SSH server.
+- **Dashboards and uptime:** Fairlead doesn't monitor anything.
+- **An older Mac:** [MyXterm](https://github.com/adramelech/MyXterm) also has a version for Intel Macs.
+
+Fairlead is an early release that Apple hasn't notarized. macOS blocks the first start until you allow it.
+
+### Questions and answers
+
+#### What is a good Mac app to manage a homelab?
+
+Fairlead suits a mixed homelab on an Apple silicon Mac, because SSH, RDP, VNC, SFTP and web pages open in one window and it costs nothing. Choose MyXterm or Royal TSX instead if you want to start and stop Proxmox machines from the app.
+
+#### Can I manage Proxmox with Fairlead?
+
+Partly. Fairlead opens the Proxmox web page in a tab and connects to the guests over SSH, RDP or VNC. It doesn't use the Proxmox API, so it can't list, start or stop machines itself.
+
+#### Does Fairlead need a cloud account?
+
+No. Fairlead works without an account and never uploads your server list. Connections are saved in a local file and passwords in the macOS Keychain.
+
+#### Can Fairlead wake a sleeping computer?
+
+Yes. Add the computer's MAC address to its connection, then choose Wake from the connection's menu. This sends a Wake-on-LAN packet, which works on the local network if the computer allows it.
+
+#### Can I reach my homelab when I'm away from home?
+
+Yes, if your Mac can reach it. Use a VPN, or one SSH server at home that Fairlead connects through. Fairlead has no relay service like TeamViewer or AnyDesk.
+
+### Read next
+
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [An SSH connection manager for Mac](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [Manage network devices from a Mac](https://fairlead.wristvault.net/network-admin-mac.html)
+- [Download Fairlead for Mac](https://fairlead.wristvault.net/download.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Remote Connection Managers for Mac Compared (2027) | Fairlead
+
+Source: https://fairlead.wristvault.net/alternatives.html
+
+
+## Remote connection managers for Mac, compared
+
+Fairlead is a free connection manager for Apple silicon Macs with RDP, SSH, VNC, SFTP and mRemoteNG import. It isn't the right choice for everyone. MyXterm runs on more systems, mRemoteNXT keeps using the mRemoteNG file, Devolutions RDM suits teams, and Windows App suits Microsoft cloud desktops. Fairlead's own maker wrote this page.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### The comparison
+
+| Program | Cost and license | Runs on a Mac as | Protocols | Jump hosts | Passwords | Shared team vault | Best for |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Fairlead | Free, also at work. Public source code under [PolyForm Shield](https://polyformproject.org/licenses/shield/1.0.0), which isn't open source in the strict sense | Native app, macOS 26, Apple silicon only. Not notarized | RDP, SSH, SFTP, VNC, ARD, Telnet, HTTPS, HTTP | SSH, for every kind | macOS Keychain | No | One person with Windows, Linux and network devices |
+| [MyXterm](https://github.com/adramelech/MyXterm) | Free, open source (Apache 2.0) | App for Apple silicon and Intel, also Windows and Linux. Notarized | SSH, SFTP, FTP, S3, RDP, VNC, Telnet, serial | SSH, and RD Gateway for RDP | System keychain | No | SSH work on several systems, RD Gateway, Proxmox |
+| [mRemoteNXT](https://github.com/cremenescu/mRemoteNXT) | Free, open source (GPL), beta | Native app, macOS 26, Apple silicon. Notarized | SSH, RDP, VNC, Telnet, SFTP, HTTP, HTTPS | SSH through SSH, and RD Gateway settings | In confCons.xml, encrypted, or 1Password | No | One mRemoteNG file on Windows and Mac |
+| [mremoteMOS](https://github.com/b0tk/mRemoteMOS) | Free, open source (Apache 2.0) | App for Intel, runs through Rosetta. macOS 14. Not notarized | SSH, Telnet, Rlogin, serial, web. RDP and VNC through other programs | See its documentation | In confCons.xml, encrypted | No | Old Cisco devices and serial consoles, in Spanish |
+| [Royal TSX](https://www.royalapps.com/ts/mac/features) | Free edition: 2 open connections, 1 open document. Paid editions. Proprietary | Native app | RDP, SSH, Telnet, VNC, ARD, FTP, SFTP, S3, web, TeamViewer, hypervisors | SSH (Secure Gateway) and RD Gateway | In an encrypted document, or 1Password, LastPass, KeePass | Shared documents | Professionals who want one polished tool for many systems |
+| [Devolutions RDM](https://devolutions.net/remote-desktop-manager/) | Solo edition free, also at work. Team edition paid. Proprietary | App for macOS, also Windows, Linux, iOS, Android | More than 150, says the maker | Devolutions Gateway and others | In its own encrypted vault | Yes, in the Team edition | Companies, teams and audits |
+| [Windows App](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps) | Free, proprietary | Native app from Microsoft | RDP, Azure Virtual Desktop, Windows 365, Remote Desktop Services | RD Gateway, no SSH | Saved by the app | No | Microsoft cloud desktops and company Windows computers |
+| [Termius](https://termius.com/pricing) | Free Starter plan, paid plans with sync and team vaults. Proprietary | App for macOS, Windows, Linux, iOS, Android | SSH, SFTP, Telnet, Mosh, serial, depending on the plan | SSH | Local vault, or cloud vault in paid plans | Yes, in the Team plan | SSH on a computer and a phone |
+| [Remmina](https://remmina.org/) | Free, open source (GPL) | Made for Linux. No Mac download on its website | RDP, VNC, SSH, SPICE, X2Go, web | SSH | Linux keyring | No | Linux desktops |
+| [mRemoteNG](https://mremoteng.org/) | Free, open source (GPL) | Doesn't run on a Mac. Windows only | RDP, VNC, SSH, Telnet, HTTP, HTTPS and more | SSH and RD Gateway | In confCons.xml, encrypted | No | Windows computers |
+
+From the makers' own pages, linked in the table, checked in January 2027. Features, editions and prices change. Something wrong? [Tell us](https://github.com/Cyberkillr013/Fairlead/issues).
+
+### Which one to pick
+
+- **You come from mRemoteNG and stay on the Mac:** Fairlead [imports confCons.xml](https://fairlead.wristvault.net/mremoteng.html) and moves the passwords to the Keychain.
+- **You switch between Windows and Mac:** [mRemoteNXT](https://github.com/cremenescu/mRemoteNXT) opens and saves the mRemoteNG file itself, so both computers can use it. [MyXterm](https://github.com/adramelech/MyXterm) runs on both.
+- **You share servers with a team:** [Devolutions RDM](https://devolutions.net/remote-desktop-manager/) or [Royal TSX](https://www.royalapps.com/ts/mac/features). See [Fairlead and Devolutions RDM](https://fairlead.wristvault.net/devolutions-rdm-alternative.html) and [Fairlead and Royal TSX](https://fairlead.wristvault.net/royal-tsx-alternative.html).
+- **You use Azure Virtual Desktop, Windows 365 or RD Gateway:** Windows App. See [what each can do](https://fairlead.wristvault.net/windows-app-alternative.html).
+- **You only need SSH, also on a phone:** Termius. See [Termius and Remmina on a Mac](https://fairlead.wristvault.net/termius-remmina-mac.html).
+- **You have an Intel Mac:** not Fairlead and not mRemoteNXT. MyXterm has an Intel version.
+
+### Fairlead or mRemoteNXT?
+
+Both are free, native, and need macOS 26 and Apple silicon. They treat the mRemoteNG file differently. mRemoteNXT keeps working in `confCons.xml`, so Windows and Mac can share it, and it is notarized by Apple. Fairlead reads the file once and then keeps its own list, with the passwords in the macOS Keychain instead of a file.
+
+mRemoteNXT supports RD Gateway settings and 1Password. In Fairlead, every kind of connection can go through SSH servers, and Mac screen sharing has its own kind. mRemoteNXT is open source under the GPL. Fairlead's code is public, but its license forbids competing products.
+
+### Fairlead or mremoteMOS?
+
+mremoteMOS supports serial ports, Rlogin and the old encryption of Cisco devices, and saves files that mRemoteNG on Windows can open. For RDP it needs FreeRDP from Homebrew or hands over to Windows App, and VNC opens in the Mac's Screen Sharing. Its interface is in Spanish and it is built for Intel.
+
+Fairlead shows RDP and VNC in its own tabs, runs natively on Apple silicon and is in English. It has no serial ports.
+
+### Questions and answers
+
+#### What are the best free remote connection managers for Mac in 2027?
+
+Look at Fairlead, MyXterm and mRemoteNXT for RDP, SSH and VNC in one free app, at Devolutions RDM Solo for the most protocols, and at Windows App for Microsoft desktops. The best one depends on your Mac, your servers and whether you work alone.
+
+#### Is there an official mRemoteNG for Mac?
+
+No. mRemoteNG runs only on Windows. Fairlead, mRemoteNXT, mremoteMOS and MyXterm are separate projects that can read its confCons.xml on a Mac. None of them is made by the mRemoteNG team.
+
+#### Which remote connection managers for Mac are native and not built with Electron?
+
+Fairlead uses SwiftUI and AppKit. mRemoteNXT and mremoteMOS are also written in Swift. Of these, Fairlead and mRemoteNXT run natively on Apple silicon, while mremoteMOS 1.0.0 is built for Intel and runs through Rosetta.
+
+#### Is Fairlead an alternative to Jump Desktop?
+
+Only inside your own network or VPN. Jump Desktop is a service for reaching computers from anywhere. Fairlead has no relay service and connects straight to servers that your Mac can reach, or through your own SSH servers.
+
+#### Which of these are open source?
+
+MyXterm, mRemoteNXT, mremoteMOS, Remmina and mRemoteNG are open source. Fairlead's source code is public under the PolyForm Shield license, which isn't an open source license in the strict sense. The others are proprietary.
+
+### Read next
+
+- [A free Royal TSX alternative for Mac](https://fairlead.wristvault.net/royal-tsx-alternative.html)
+- [A lighter alternative to Devolutions RDM on a Mac](https://fairlead.wristvault.net/devolutions-rdm-alternative.html)
+- [A Windows App alternative that also does SSH](https://fairlead.wristvault.net/windows-app-alternative.html)
+- [Termius and Remmina alternatives for Mac](https://fairlead.wristvault.net/termius-remmina-mac.html)
+- [Move from mRemoteNG to a Mac](https://fairlead.wristvault.net/mremoteng.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Free Royal TSX Alternative for Mac: How Fairlead Compares
+
+Source: https://fairlead.wristvault.net/royal-tsx-alternative.html
+
+
+## A free Royal TSX alternative for Mac
+
+Fairlead is a free alternative to Royal TSX for one person on an Apple silicon Mac. It has no limit on open connections, while the free edition of Royal TSX allows two at a time. Royal TSX offers more protocols, team sharing and mobile apps. Fairlead needs macOS 26 or later.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Side by side
+
+|  | Fairlead | Royal TSX |
+| --- | --- | --- |
+| Cost | Free, also at work | Free edition, or a paid license from €65 for Windows and macOS |
+| Limits when free | None on folders, connections or open sessions | 2 open connections, 1 open document, one user. Stored items aren't limited |
+| Source code | Public, PolyForm Shield license | Proprietary |
+| RDP | Yes, with FreeRDP. No RD Gateway | Yes, with FreeRDP and RD Gateway support |
+| SSH and Telnet | Yes | Yes, based on iTerm2 |
+| VNC and Apple Remote Desktop | Yes | Yes |
+| Files | SFTP | FTP, SFTP, SCP and S3 |
+| Hypervisors, PowerShell, Windows services | No | Yes |
+| Jump hosts | SSH servers, for every kind of connection | Secure Gateway over SSH, for many kinds |
+| Passwords | macOS Keychain | Encrypted document, 1Password, LastPass or KeePass |
+| Sharing with a team | No | Yes, shared documents |
+| Other systems | None | Windows, iOS and Android |
+| mRemoteNG import | Yes, with saved passwords | Yes, [since version 3.2](https://www.royalapps.com/blog/royal-tsx-3-2-release) |
+
+Royal TSX facts are from its [feature](https://www.royalapps.com/ts/mac/features) and [price](https://www.royalapps.com/ts/mac/buy) pages, checked in January 2027. Prices are without tax and can differ by country.
+
+### When Fairlead is the better fit
+
+The two-connection limit matters as soon as you compare two servers and need a third. If that is the only reason you would pay, try Fairlead first.
+
+- You work alone, on one Apple silicon Mac.
+- RDP, SSH, VNC, SFTP, Telnet and web pages cover what you do.
+- You want passwords in the macOS Keychain and not in a document.
+- You want to read the source code of a tool that holds your logins.
+- You want folders that hand down a username, a password or a jump server, one setting at a time. Royal TSX also passes credentials down from folders.
+
+### When to stay with Royal TSX
+
+Royal TSX has been around for many years and does much more. Stay with it if one of these is true:
+
+- You share connections with colleagues, or keep documents on a network drive.
+- You need RD Gateway, hypervisor management, command tasks or AppleScript.
+- You use the same documents on Windows, an iPhone or an Android phone.
+- You want a company behind the product, with paid support.
+- You need a finished product today. Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+### How to move your connections
+
+Fairlead can't open Royal TSX documents. Its import reads [mRemoteNG's confCons.xml](https://fairlead.wristvault.net/mremoteng.html) only. If your list started in mRemoteNG and you still have that file, import it. Otherwise add your servers by hand: make a folder, set the login there, and each connection needs only a name or address.
+
+You can keep both apps installed and move one folder at a time.
+
+### Questions and answers
+
+#### What are the limits of the free Royal TSX edition?
+
+Its website lists two open connections, one open document and a single user. Stored items are unlimited, and there is no time limit. This was checked in January 2027.
+
+#### Is there a free Royal TSX alternative without a connection limit?
+
+Yes. Fairlead is free, also at work, and doesn't limit open or saved connections. It needs an Apple silicon Mac with macOS 26 or later. MyXterm and mRemoteNXT are other free choices.
+
+#### Can Fairlead import a Royal TSX document?
+
+No. Fairlead imports mRemoteNG's confCons.xml files only. Connections from Royal TSX have to be added again.
+
+#### Is Fairlead good for a team that uses Royal TSX?
+
+No. Fairlead is made for one person and has no shared documents or team vault. Teams should stay with Royal TSX or look at Devolutions RDM.
+
+### Read next
+
+- [Remote connection managers for Mac, compared](https://fairlead.wristvault.net/alternatives.html)
+- [A lighter alternative to Devolutions RDM on a Mac](https://fairlead.wristvault.net/devolutions-rdm-alternative.html)
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [Download Fairlead for Mac](https://fairlead.wristvault.net/download.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Devolutions RDM Alternative for Mac, for One Person | Fairlead
+
+Source: https://fairlead.wristvault.net/devolutions-rdm-alternative.html
+
+
+## A lighter alternative to Devolutions RDM on a Mac
+
+Fairlead is a small, free alternative to Devolutions Remote Desktop Manager for one person on an Apple silicon Mac. It covers RDP, SSH, VNC, SFTP, Telnet and web pages, with passwords in the macOS Keychain. Devolutions RDM is the better choice for teams, shared vaults, RD Gateway or rare protocols.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Side by side
+
+|  | Fairlead | Devolutions RDM |
+| --- | --- | --- |
+| Cost | Free, also at work | Solo edition free, also for commercial use. Team edition paid |
+| Made for | One person | One person (Solo) or a company (Team) |
+| Runs on | Macs with Apple silicon and macOS 26 or later | macOS, Windows, Linux, iOS and Android |
+| Protocols | Eight: RDP, SSH, SFTP, VNC, ARD, Telnet, HTTPS, HTTP | More than 150, says the maker |
+| Passwords | macOS Keychain | Encrypted vault, with a password generator |
+| Logins from the folder | Yes, and most other settings too | Yes, password inheritance |
+| Shared vaults, roles, audit trail | No | Yes, in the Team edition |
+| Cloud consoles and VPN management | No. An external tool can start a VPN | Yes |
+| Import | mRemoteNG | Many programs, CSV and Active Directory |
+| Source code | Public, PolyForm Shield license | Proprietary |
+
+Devolutions facts are from its [product page](https://devolutions.net/remote-desktop-manager/) and its [list of editions](https://devolutions.net/remote-desktop-manager/compare/), checked in January 2027.
+
+### Price isn't the difference
+
+Devolutions RDM Solo is free too, also at work. So the question isn't what it costs, but how much program you want. RDM is a platform for credentials, remote access and company rules, with matching menus and settings. Fairlead is one window with a tree and tabs.
+
+That makes Fairlead quicker to learn, and it makes RDM more capable. If you have ever needed a protocol that isn't in Fairlead's list, RDM probably has it.
+
+### When Fairlead fits better
+
+- You work alone and want to be connected five minutes after installing.
+- You'd rather have the macOS Keychain look after passwords than another vault with its own password.
+- You want an app with no account, no workspace to set up and no connection to a cloud.
+- You want to reach RDP, VNC and web pages through your own SSH jump hosts, without a gateway product.
+- You come from mRemoteNG and want the same tree, inheritance and tabs.
+
+### When Devolutions RDM is better
+
+- **Teams:** shared vaults, roles, and a record of who connected where.
+- **Company Windows networks:** Fairlead supports no RD Gateway, Kerberos sign-in, Remote Credential Guard or connection broker.
+- **Several devices:** RDM has apps for five systems. Fairlead has one.
+- **Large lists from elsewhere:** RDM imports from CSV files, Active Directory and many other programs.
+- **Production use today:** Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+### Trying it next to RDM
+
+Fairlead can't read RDM's data. Start with one folder of servers you use every day: set the login on the folder, add the names or addresses, and choose a jump host if you need one. Nothing in RDM changes, so you can go back at any time.
+
+### Questions and answers
+
+#### Is Devolutions Remote Desktop Manager free?
+
+Its Solo edition is, including for commercial use, says Devolutions. Shared vaults, roles and audit trails are in the paid Team edition. This was checked in January 2027.
+
+#### What does Fairlead do better than Devolutions RDM?
+
+It is smaller. Fairlead has one window, no account and no vault to set up, and it stores passwords in the macOS Keychain. It was made for the Mac only. Devolutions RDM does far more, also on other systems.
+
+#### Can a team share one vault of connections in Fairlead?
+
+No. Fairlead keeps connections in a local file and passwords in one person's Keychain. For a shared vault, use the Team edition of Devolutions RDM or shared documents in Royal TSX.
+
+#### Can Fairlead import from Devolutions RDM?
+
+No. Fairlead imports only mRemoteNG's confCons.xml. Other connections have to be added by hand.
+
+### Read next
+
+- [Remote connection managers for Mac, compared](https://fairlead.wristvault.net/alternatives.html)
+- [A free Royal TSX alternative for Mac](https://fairlead.wristvault.net/royal-tsx-alternative.html)
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [How Fairlead treats passwords and servers](https://fairlead.wristvault.net/security.html)
+- [Download Fairlead for Mac](https://fairlead.wristvault.net/download.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Windows App (Microsoft Remote Desktop) Alternative for Mac
+
+Source: https://fairlead.wristvault.net/windows-app-alternative.html
+
+
+## A Windows App alternative that also does SSH
+
+Fairlead is a free alternative to Microsoft's Windows App, formerly Microsoft Remote Desktop, for people who also need SSH, VNC, SFTP or Telnet on a Mac. Windows App stays the better choice for Azure Virtual Desktop, Windows 365, Remote Desktop Services and RD Gateway. Fairlead needs macOS 26 and Apple silicon.
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### Side by side
+
+|  | Fairlead | Windows App |
+| --- | --- | --- |
+| Cost | Free | Free |
+| Made by | An independent developer, with public source code | Microsoft, proprietary |
+| Remote PCs over RDP | Yes | Yes |
+| Azure Virtual Desktop, Windows 365, Dev Box | No | Yes |
+| Remote Desktop Services and RD Gateway | No | Yes |
+| SSH, SFTP, VNC, Telnet | Yes | No |
+| Another Mac's screen | Yes, over ARD | No |
+| Web pages of routers and firewalls | Yes, also through SSH | No |
+| Through an SSH jump host | Yes | No |
+| Folders that pass on settings | Yes | Not mentioned on the pages below |
+| Camera in the session | No | Yes |
+| Mac folders as drives in Windows | No. Drop files from Finder instead | Yes |
+| Sound, microphone, printers, smart cards | Yes, off until you turn them on | Yes |
+| Import from mRemoteNG | Yes | Not mentioned on the pages below |
+| Oldest macOS | macOS 26, Apple silicon only | macOS 12 or 14, depending on the service |
+
+Windows App facts are from Microsoft's [start page](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps), [feature list](https://learn.microsoft.com/en-us/windows-app/compare-platforms-features) and [release notes](https://learn.microsoft.com/en-us/windows-app/whats-new), checked in January 2027.
+
+### When Fairlead fits better
+
+Windows App does one thing: Windows desktops. If your day also has Linux servers, a NAS, switches or another Mac, you end up with a second and a third program. Fairlead keeps them together.
+
+- You move between RDP and SSH all day and want both in tabs, or side by side.
+- You have many computers with the same login and want to set it once, on a folder.
+- Your Windows computers are behind an SSH server, not an RD Gateway.
+- You want production and lab in different colors.
+- You want to drop a file from Finder onto the Windows desktop.
+
+### When to stay with Windows App
+
+- Your company uses Azure Virtual Desktop, Windows 365 or published apps.
+- You connect through an RD Gateway or to a farm with a connection broker.
+- You sign in with Kerberos, or your account is in "Protected Users".
+- You need your camera, or your Mac's folders as drives in Windows.
+- You want the official client, with support from Microsoft.
+- Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet.
+
+Many people will want both. They don't get in each other's way.
+
+### Move your PCs to Fairlead
+
+1. In Fairlead, make a folder for your Windows computers.
+2. Set the username and password on the folder, if the computers share them.
+3. Add an RDP connection for each PC, with its name or IP address.
+4. Open one and compare the certificate fingerprint before you trust it.
+
+Fairlead requires Network Level Authentication by default, and was tested with Windows 11 Pro. [See every RDP feature](https://fairlead.wristvault.net/rdp-client-mac.html#support).
+
+### Questions and answers
+
+#### What happened to Microsoft Remote Desktop for Mac?
+
+Microsoft renamed it Windows App. It still connects to remote PCs, and also to Azure Virtual Desktop, Windows 365 and Remote Desktop Services. It is free.
+
+#### Can Windows App connect over SSH or VNC?
+
+No. Windows App is for Windows desktops and apps over RDP. Fairlead opens RDP, SSH, VNC, SFTP and Telnet in the same window.
+
+#### Does Fairlead support RD Gateway?
+
+No. Fairlead has no RD Gateway, connection broker, Kerberos sign-in or Remote Credential Guard. Use Windows App, or reach the computer through an SSH server.
+
+#### Can I use my Mac's folders inside Windows with Fairlead?
+
+Not as a drive. You can drop files and folders from Finder onto the remote desktop, or copy them and press Command-V. Files go from the Mac to Windows only.
+
+### Read next
+
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [Remote connection managers for Mac, compared](https://fairlead.wristvault.net/alternatives.html)
+- [A free server manager for Mac](https://fairlead.wristvault.net/server-manager-mac.html)
+- [Questions and known limits](https://fairlead.wristvault.net/help.html)
+- [Download Fairlead for Mac](https://fairlead.wristvault.net/download.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
+
+---
+
+# Termius and Remmina Alternatives for Mac with RDP and VNC
+
+Source: https://fairlead.wristvault.net/termius-remmina-mac.html
+
+
+## Termius and Remmina alternatives for Mac
+
+Fairlead is a free Mac app that opens SSH, SFTP, RDP and VNC in tabs. Termius is an SSH client without RDP or VNC that syncs across devices in paid plans. Remmina covers similar protocols but is made for Linux. Fairlead needs macOS 26 or later and Apple silicon (M1 or later).
+
+Free, also at work · Public source code · No account · No telemetry · Version 0.2.3
+
+### The three side by side
+
+|  | Fairlead | Termius | Remmina |
+| --- | --- | --- | --- |
+| Runs on | macOS, Apple silicon only | macOS, Windows, Linux, iOS, Android | Linux. No Mac download on its website |
+| Cost | Free, also at work | Free Starter plan, paid Pro and Team plans | Free |
+| License | Public source code, PolyForm Shield | Proprietary | Open source, GPL |
+| SSH and SFTP | Yes | Yes | Yes |
+| RDP | Yes | Not in its list | Yes |
+| VNC | Yes | Not in its list | Yes |
+| Telnet | Yes | Yes, depending on the plan | Not in its main list |
+| Sync between devices | No | Yes, from the Pro plan | No |
+| Shared team vault | No | Yes, from the Team plan | No |
+| Passwords | macOS Keychain | Its own vault, local or in the cloud | Linux keyring |
+
+From the [Termius plans](https://termius.com/pricing), [Remmina's website](https://remmina.org/) and its [installation page](https://remmina.org/how-to-install-remmina/), checked in January 2027.
+
+### Coming from Termius
+
+Termius is a polished SSH client. What it doesn't do is show a desktop: for a Windows server or a Linux desktop you need a second program. Fairlead has both kinds in one tree, and a Windows desktop can go through the same SSH server as your shells.
+
+You give something up. Fairlead has no phone app, no sync, no snippets, no Mosh and no command suggestions. Hosts can't be imported from Termius, so you add them again.
+
+**Stay with Termius** if you work from a phone or tablet, on several systems, or share hosts with a team. **Try Fairlead** if you work on one Mac, need RDP or VNC too, and would like passwords in the Keychain and not in a vendor's vault.
+
+### Looking for Remmina on a Mac
+
+Remmina is a well-known remote desktop client for Linux, built with GTK. Its website has instructions for Linux distributions, Flatpak and Snap, but no Mac app.
+
+Fairlead feels familiar in some ways. Both use FreeRDP for RDP, and both keep RDP, VNC and SSH in one window with tabs. On the Mac, Fairlead has native menus and windows, the Keychain instead of the Linux keyring, and files that you drop from Finder.
+
+Fairlead can't open Remmina's connection files. It also lacks SPICE and X2Go. If you need those, or an app for Linux too, keep Remmina there. [MyXterm](https://github.com/adramelech/MyXterm) says that it can import from Remmina and runs on both systems.
+
+### Set up your hosts in Fairlead
+
+1. Make a folder for each group of hosts and set the username there.
+2. Add SSH connections. Your keys and `~/.ssh/config` work as in Terminal.
+3. Add RDP and VNC connections to the same folders.
+4. If the hosts are behind a bastion, set it once on the folder, under Connect through.
+
+### Good to know before you switch
+
+Fairlead is an early release that Apple hasn't notarized, so macOS blocks the first start until you allow it. Test it on a lab machine first. It hasn't been tested with Windows Server, company domains or real switches yet. VNC isn't encrypted, and Fairlead marks it with an open lock. Send it [through an SSH server](https://fairlead.wristvault.net/ssh-connection-manager-mac.html#jump) to protect most of the way.
+
+### Questions and answers
+
+#### Is Remmina available for Mac?
+
+Not as a Mac app from the project. Remmina's website offers it for Linux distributions, Flatpak and Snap. On a Mac, Fairlead, MyXterm and Royal TSX cover RDP, VNC and SSH in one window.
+
+#### Does Termius support RDP or VNC?
+
+Its list of protocols names SSH, SFTP, Telnet, Mosh and serial, but not RDP or VNC. This was checked in January 2027. Fairlead opens SSH, RDP and VNC in the same window.
+
+#### Is there a free Termius alternative for Mac without a subscription?
+
+Yes. Fairlead is free, also at work, and has no paid edition. It has SSH, SFTP, folders and jump hosts, plus RDP and VNC, but no sync and no phone app. Termius also has a free plan for SSH and SFTP.
+
+#### Can Fairlead sync servers between two Macs?
+
+No. Fairlead has no sync, and passwords stay in the Keychain of one Mac. If you need the same hosts on several devices, Termius is a better fit.
+
+### Read next
+
+- [An SSH connection manager for Mac](https://fairlead.wristvault.net/ssh-connection-manager-mac.html)
+- [Remote connection managers for Mac, compared](https://fairlead.wristvault.net/alternatives.html)
+- [A free RDP client for Mac, with tabs](https://fairlead.wristvault.net/rdp-client-mac.html)
+- [Your whole homelab in one Mac window](https://fairlead.wristvault.net/homelab-mac.html)
+- [Download Fairlead for Mac](https://fairlead.wristvault.net/download.html)
+
+Not notarized by Apple: [how the first start works](https://fairlead.wristvault.net/download.html#start).
