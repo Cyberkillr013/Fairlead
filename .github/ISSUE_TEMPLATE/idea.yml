@@ -1,0 +1,18 @@
+name: Idea
+description: Suggest something new or a change
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Don't post passwords, real server names or your `confCons.xml`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that is hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?

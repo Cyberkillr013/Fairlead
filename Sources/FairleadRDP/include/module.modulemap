@@ -1,0 +1,4 @@
+module FairleadRDP {
+    header "fairlead_rdp.h"
+    export *
+}

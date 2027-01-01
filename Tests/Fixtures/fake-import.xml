@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<mrng:Connections xmlns:mrng="http://mremoteng.org" Name="Connections" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000" Protected="uVn2kyAASByF5QIIAS0avTc8a4zRckanlZvwJEhp4mgBCltcYpCMlQiQOCBbmsSOnkXhSx6qAMMV6ExXuKcJEbaJ" ConfVersion="2.8" >
+<Node Name="Site" Type="Container" Username="admin" Password="Q6y3FtjaReGcjiZSMTMYV/dpcc6CXkhIkBw90/juwfsNwLmxveJsmfmn/Hwq3a4be686SdkeGmwgaSiJRw==" RedirectClipboard="true">
+<Node Name="inherits" Type="Connection" Protocol="RDP" Port="3389" Hostname="inherits.example" UseCredSsp="true" RDPAuthenticationLevel="WarnOnFailedAuth" RedirectClipboard="true" InheritUsername="true" InheritPassword="true"/>
+<Node Name="own" Type="Connection" Protocol="RDP" Port="3389" Hostname="own.example" UseCredSsp="true" RDPAuthenticationLevel="WarnOnFailedAuth" RedirectClipboard="true" Username="bob" Password="Ex0VZR3NQPajb6ZLjdE4NZcxjSBGJkXAlRbUgdbgtX1B/F3a6ZmyQ9OzASNQm/Lft7AWnv5FJJJCFQ=="/>
+</Node>
+</mrng:Connections>

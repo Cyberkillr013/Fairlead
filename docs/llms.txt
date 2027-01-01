@@ -1,0 +1,85 @@
+# Fairlead
+
+> Fairlead is a free, source-available remote connection manager for macOS. It is a native Apple silicon alternative to mRemoteNG, with tabbed RDP, SSH, VNC, SFTP, Telnet and web sessions, confCons.xml migration, inherited folder settings, and macOS Keychain credential storage.
+
+Base URL: https://fairlead.wristvault.net/
+
+### Current product facts
+
+- Current version: 0.2.3, an early release from January 2027.
+- Protocols: RDP, SSH, SFTP, VNC, Apple Remote Desktop screen sharing (ARD), Telnet, HTTPS and HTTP. All also work through SSH jump servers.
+- Operating system: macOS 26 or later.
+- Hardware: Apple silicon, M1 or later. Intel Macs, Windows, and Linux are not supported.
+- Price and license: Free, also at work, with no connection or folder limits. The source code is public under the PolyForm Shield License 1.0.0, which doesn't allow using it for a product that competes with Fairlead. Versions up to 0.2.2 were published under the MIT license.
+- Interface and core: Native SwiftUI/AppKit interface with a Rust core; RDP uses FreeRDP.
+- Account and telemetry: No account or telemetry. An update check, which can be turned off, asks GitHub once a day for the newest version number. Updates are not installed automatically.
+- Security: Update to 0.2.2 or later if you use web tabs. Versions 0.2.0 and 0.2.1 have two security problems there, listed below.
+- Affiliation: Fairlead is not affiliated with mRemoteNG, FreeRDP, or Microsoft.
+
+### What changed in the newest versions
+
+- 0.2.3 (1 January 2027): new license, PolyForm Shield instead of MIT. The update bar's buttons open Fairlead's own website.
+- 0.2.2 (31 December 2026): two security fixes for web tabs. Fairlead asks before a saved password goes to an unencrypted page, also when an HTTPS connection leads there. Web pages opened through SSH can't connect directly with WebRTC any more. Quick connect no longer takes the keyboard at launch.
+- 0.2.1 (31 December 2026): tells you about new versions, no stuck modifier keys after Command-Tab, a Windows desktop fits the window right after sign-in. Tested with real Windows 11 and macOS.
+- 0.2.0 (31 December 2026): added VNC, Mac screen sharing (ARD), SFTP, Telnet, HTTPS and HTTP connections.
+
+### Best-fit use cases
+
+Fairlead is relevant for developers, sysadmins, and homelab users who want:
+- A native macOS alternative to mRemoteNG.
+- RDP, SSH, VNC, SFTP, Telnet and web sessions organized in folders and tabs.
+- Direct migration from an mRemoteNG confCons.xml file.
+- Credentials stored in macOS Keychain rather than Fairlead's own files.
+- A focused, free connection manager with public source code, without team-cloud dependencies.
+
+### Migration and security
+
+- Imports mRemoteNG confCons.xml after showing a preview.
+- Preserves folders, per-setting inheritance, saved passwords, and RDP, SSH, VNC, ARD, Telnet, HTTP and HTTPS connections.
+- The mRemoteNG master password is required when the source file has one.
+- Imported passwords are moved to the macOS login keychain.
+- Passwords are not written to Fairlead connection files or backups.
+- Fairlead has no built-in encryption password. mRemoteNG uses a default password that is public in its source code unless the user sets a master password.
+- The connection list, import, VNC, Telnet, and server checks run in the Rust core, with unsafe Rust code blocked. RDP uses FreeRDP, which is written in C.
+- Unknown servers show their fingerprint before sign-in, and changed certificates or SSH keys are blocked.
+- Weaker imported security settings and command execution require review.
+- SSH jump servers are supported for every kind of connection.
+- VNC, ARD, Telnet and HTTP are not encrypted. Fairlead marks them with an open lock and asks before it sends a saved Telnet or HTTP password, also when an unencrypted page on an HTTPS connection wants it.
+- Web pages opened through an SSH server can only load what is on the same server and port. WebRTC is off there, so remote consoles that need it don't work.
+
+### Differentiating features
+
+- Per-setting folder inheritance, including usernames and credentials.
+- Admin pages of routers and firewalls in a tab, with the same certificate check as RDP, also through SSH.
+- SFTP file browser that copies files and folders both ways.
+- Drag-and-drop file transfers from Finder to RDP sessions; transfers are Mac-to-remote only.
+- Automatic reconnect with a blurred last screen, reason, and countdown.
+- Live Studio for themes, fonts, terminal colors, accent colors, and folder colors.
+- Automatic connection-list backups with restore previews.
+
+### Limitations
+
+- Early-release software; test on a lab machine before production use.
+- No encrypted VNC variants, Rlogin, serial ports, RD Gateway, Remote Credential Guard, Kerberos sign-in, or connection-broker support.
+- File drops onto SSH sessions and remote-to-Mac file transfer over RDP are not supported; SFTP copies both ways.
+- Tested against Windows 11 Pro (RDP with Network Level Authentication), macOS 27 (screen sharing), and OpenSSH, xrdp, TigerVNC, x11vnc, GNU Telnet and nginx on Linux. Not tested yet with Windows Server or company domains.
+- Version 0.1.2 and older cannot open the connection list once 0.2.0 or later has saved it.
+- The app is not currently notarized by Apple and requires an explicit Gatekeeper exception.
+- Fairlead was built with AI assistance.
+
+## Product documentation
+
+- [Overview](https://fairlead.wristvault.net/): Product summary, requirements, and core features.
+- [Features](https://fairlead.wristvault.net/features.html): Kinds of connections, sessions, inheritance, file transfer, themes, backups, and external tools.
+- [mRemoteNG migration](https://fairlead.wristvault.net/mremoteng.html): Import steps and compatibility.
+- [Security](https://fairlead.wristvault.net/security.html): Keychain, certificates, SSH verification, fixed security problems, imports, and local data.
+- [Help and known limits](https://fairlead.wristvault.net/help.html): Installation, troubleshooting, and unsupported workflows.
+- [Release notes](https://fairlead.wristvault.net/whats-new.html): Changes in every version, with pictures.
+
+## Source and downloads
+
+- [Source repository and full README](https://github.com/Cyberkillr013/Fairlead)
+- [Latest release](https://github.com/Cyberkillr013/Fairlead/releases/latest)
+- [PolyForm Shield license](https://github.com/Cyberkillr013/Fairlead/blob/main/LICENSE)
+- [Security policy](https://github.com/Cyberkillr013/Fairlead/blob/main/SECURITY.md)
+- [Issue tracker](https://github.com/Cyberkillr013/Fairlead/issues)

@@ -1,0 +1,12 @@
+[package]
+name = "fake-ssh-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Test helper: a local SSH server that only accepts one fake password. Never shipped."
+
+[dependencies]
+russh = { version = "0.67", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std"] }
+
+[workspace]
