@@ -17,7 +17,8 @@ fi
 commit="$(git rev-parse HEAD)"
 
 ./Scripts/test.sh
-FAIRLEAD_VERSION="$version" FAIRLEAD_BUILD="$(git rev-list --count HEAD)" ./Scripts/bundle.sh
+# The public history starts at 0.2.3, which was build 105. Build numbers must keep going up.
+FAIRLEAD_VERSION="$version" FAIRLEAD_BUILD="$((104 + $(git rev-list --count HEAD)))" ./Scripts/bundle.sh
 if [ "$(git rev-parse HEAD)" != "$commit" ] || [ -n "$(git status --porcelain)" ]; then
 	echo "The source changed while building; start again" >&2
 	exit 1
